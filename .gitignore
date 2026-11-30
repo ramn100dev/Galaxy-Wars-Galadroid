@@ -1,0 +1,13 @@
+# Datos del juego y derivados: NUNCA se versionan
+*.nds
+*.zip
+*.sav
+/rom/
+/work/
+/port/extracted/
+/port/build/
+# Copia upstream y entornos locales
+/vendor/
+.venv/
+__pycache__/
+*.pyc

@@ -1,0 +1,3 @@
+# Extra dispatch entries for the ARM9 image: module_id addr thumb
+# main module id is -1. 0x0207b238 is a Thumb jump-table handler inside func_0207b178.
+-1 0x0207b238 1

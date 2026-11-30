@@ -1,0 +1,493 @@
+name: Windows runtime
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  msvc:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        with:
+          arch: x64
+      - name: Install SDL2
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install sdl2:x64-windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Fetch public SWI table oracle (not a Nintendo BIOS)
+        run: |
+          New-Item -ItemType Directory -Force reference/desmume-trace/source/src | Out-Null
+          Invoke-WebRequest 'https://raw.githubusercontent.com/TASEmulators/desmume/859d47e7ff99d0eef4adf318d8aa6fdc3afd3e5a/desmume/src/bios.cpp' -OutFile reference/desmume-trace/source/src/bios.cpp
+      - name: Configure ROM-free runtime and tests
+        run: |
+          cmake -S . -B build/win-ci -G Ninja -DCMAKE_BUILD_TYPE=Release `
+            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows -DDQ9_BUILD_SDL=ON -DDQ9_BUILD_GODOT=OFF `
+            "-DDSR_SDL2_RUNTIME_DLL=$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin/SDL2.dll" `
+            "-DDQ9_BIOS_REFERENCE_SOURCE=$PWD/reference/desmume-trace/source/src/bios.cpp"
+      - name: Build
+        run: |
+          cmake --build build/win-ci -j 6
+          if ($LASTEXITCODE -ne 0) {
+            # Windows occasionally refuses to link a freshly written .exe ("Access is denied" / "file in use",
+            # antivirus or indexer scanning it). One serial retry resumes where the build stopped; a real
+            # compile or link error fails again and the job fails.
+            Write-Host "Build failed; retrying once with a single job"
+            cmake --build build/win-ci -j 1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Run CTest
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_RENDER_DRIVER: software
+          SDL_AUDIODRIVER: dummy
+        run: ctest --test-dir build/win-ci --output-on-failure
+
+  kit-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: .github/workflows/windows.yml
+      - name: Install kit build dependencies
+        run: python -m pip install PyYAML capstone unicorn cmake ninja ziglang==0.16.0
+      - name: Build and test ROM-free runtime with the kit toolchain
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          SDL_RENDER_DRIVER: software
+        run: python tools/build_port.py --runtime-only
+      - name: Check real Windows launcher failure status and file paths
+        run: |
+          $kit = Join-Path $env:RUNNER_TEMP 'DQ9 kit ! launcher smoke'
+          $tools = Join-Path $kit 'tools'
+          $game = Join-Path $kit 'build/game/game'
+          $abiDir = Join-Path $kit 'build/gen'
+          New-Item -ItemType Directory -Force $tools, $game, $abiDir | Out-Null
+          Set-Content -Encoding ascii (Join-Path $abiDir 'abi.ini') 'fixture'
+          Copy-Item tools/windows/PLAY-DQ9.bat (Join-Path $kit 'PLAY-DQ9.bat')
+          Copy-Item tools/build_port.py (Join-Path $tools 'build_port.py')
+          $source = Join-Path $env:RUNNER_TEMP 'dq9-launcher-smoke.c'
+          @'
+          #include <stdio.h>
+          #include <string.h>
+          #include <stdlib.h>
+          #include <windows.h>
+          int main(int argc, char **argv) {
+              const char *abi;
+              int status;
+              if (argc == 4 && strcmp(argv[1], "--launcher") == 0 &&
+                  strcmp(argv[2], "--abi-config") == 0) {
+                  abi = argv[3];
+                  status = 7;
+              } else if (argc == 7 && strcmp(argv[1], "--rom") == 0 &&
+                         strcmp(argv[3], "--abi-config") == 0 &&
+                         strcmp(argv[5], "--language") == 0 && strcmp(argv[6], "fr") == 0) {
+                  FILE *input = fopen(argv[2], "rb");
+                  if (!input) return 19;
+                  int first = fgetc(input);
+                  fclose(input);
+                  if (first != 'f') return 20;
+                  abi = argv[4];
+                  status = 9;
+              } else return 21;
+              FILE *config = fopen(abi, "rb");
+              if (!config) return 22;
+              int first = fgetc(config);
+              fclose(config);
+              return first == 'f' ? status : 23;
+          }
+          int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command, int show) {
+              return main(__argc, __argv);
+          }
+          '@ | Set-Content -Encoding ascii $source
+          python -m ziglang cc -mwindows $source -o (Join-Path $game 'dq9.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $play = Join-Path $kit 'PLAY-DQ9.bat'
+          # An inherited RESULT=7 must not mask premature percent expansion in cmd.
+          $env:RESULT = $null
+          $PSNativeCommandUseErrorActionPreference = $false
+          & $play
+          $launcherExit = $LASTEXITCODE
+          if ($launcherExit -ne 7) {
+            throw "Launcher branch returned $launcherExit instead of 7"
+          }
+
+          # A text fixture proves the child can open the path containing spaces and !.
+          $rom = Join-Path $kit 'input fixture !.txt'
+          Set-Content -Encoding ascii $rom 'fixture'
+          & $play $rom fr
+          $directExit = $LASTEXITCODE
+          if ($directExit -ne 9) {
+            throw "Direct branch returned $directExit instead of 9 (path/ABI not preserved)"
+          }
+          # Both expected native failures were asserted; do not return their status to CI.
+          exit 0
+      - name: Check BUILD-DQ9 and PLAY-GODOT entry points (ROM-free)
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $work = Join-Path $env:RUNNER_TEMP 'DQ9 entry ! points'
+          New-Item -ItemType Directory -Force $work | Out-Null
+          $rom = Join-Path $work 'game !.nds'
+          Set-Content -Encoding ascii $rom 'fixture'
+
+          function Invoke-Entry {
+            param([string]$Bat, [string]$ArgText = '', [string]$Stdin = '')
+            $inFile = Join-Path $work 'stdin.txt'
+            $outFile = Join-Path $work 'stdout.txt'
+            $errFile = Join-Path $work 'stderr.txt'
+            Set-Content -Encoding ascii $inFile $Stdin
+            # /s strips the outer quotes, so paths with spaces and ! survive cmd.
+            $line = '/d /s /c ""' + $Bat + '" ' + $ArgText + '"'
+            $p = Start-Process -FilePath $env:ComSpec -ArgumentList $line `
+              -RedirectStandardInput $inFile -RedirectStandardOutput $outFile `
+              -RedirectStandardError $errFile -PassThru -WindowStyle Hidden
+            if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "$Bat did not finish (waiting for input?)" }
+            $p.WaitForExit()
+            [pscustomobject]@{
+              Code = $p.ExitCode
+              Text = [IO.File]::ReadAllText($outFile) + [IO.File]::ReadAllText($errFile)
+            }
+          }
+          function Assert-Equal($actual, $expected, $what) {
+            if ("$actual" -ne "$expected") { throw "${what}: expected [$expected] but got [$actual]" }
+          }
+          function Assert-Match($text, $pattern, $what) {
+            if ($text -notmatch $pattern) { throw "${what}: output lacked /$pattern/ in:`n$text" }
+          }
+          function Read-Record($path) { [IO.File]::ReadAllText($path).Trim() }
+
+          # ---- BUILD-DQ9.bat with a real venv and a recording stand-in for build_port.py ----
+          $build = Join-Path $work 'build kit'
+          New-Item -ItemType Directory -Force (Join-Path $build 'tools') | Out-Null
+          Copy-Item tools/windows/BUILD-DQ9.bat $build
+          $record = Join-Path $build 'record.txt'
+          @'
+          import os, sys
+          here = os.path.dirname(os.path.abspath(__file__))
+          with open(os.path.join(here, "..", "record.txt"), "w") as f:
+              f.write("|".join(sys.argv[1:]))
+          sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
+          '@ | Set-Content -Encoding ascii (Join-Path $build 'tools/build_port.py')
+          $bat = Join-Path $build 'BUILD-DQ9.bat'
+
+          # No usable Python and no .venv: clear message, status 1, nothing built.
+          $savedPath = $env:PATH
+          try {
+            $env:PATH = Join-Path $env:SystemRoot 'System32'
+            $r = Invoke-Entry $bat ('"' + $rom + '"')
+          } finally { $env:PATH = $savedPath }
+          Assert-Equal $r.Code 1 'no-python status'
+          Assert-Match $r.Text 'Python 3\.10 or newer was not found' 'no-python message'
+          if (Test-Path $record) { throw 'build tool must not run without Python' }
+
+          # Python found: the private .venv is created, then an offline pip failure stops the script with status 1.
+          $discovery = Join-Path $work 'discovery kit'
+          New-Item -ItemType Directory -Force (Join-Path $discovery 'tools') | Out-Null
+          Copy-Item tools/windows/BUILD-DQ9.bat $discovery
+          Copy-Item (Join-Path $build 'tools/build_port.py') (Join-Path $discovery 'tools')
+          $env:PIP_NO_INDEX = '1'
+          try { $r = Invoke-Entry (Join-Path $discovery 'BUILD-DQ9.bat') ('"' + $rom + '"') } finally { $env:PIP_NO_INDEX = $null }
+          Assert-Equal $r.Code 1 'offline pip status'
+          if (-not (Test-Path (Join-Path $discovery '.venv\Scripts\python.exe'))) { throw 'BUILD-DQ9 did not create .venv from the discovered Python' }
+          if (Test-Path (Join-Path $discovery 'record.txt')) { throw 'build tool must not run after a failed dependency install' }
+
+          # Python discovery creates the private environment; mark tools installed so pip is not needed.
+          python -m venv (Join-Path $build '.venv')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Content -Encoding ascii (Join-Path $build '.venv\dq9-deps-v1.ok') 'installed'
+
+          # Drag-and-drop prompt: the path arrives quoted on stdin and must be unquoted and made absolute.
+          $r = Invoke-Entry $bat '' ('"' + $rom + '"')
+          Assert-Equal $r.Code 0 'prompt status'
+          Assert-Equal (Read-Record $record) "--rom|$rom|--backup-type|eeprom64k|--quiet" 'prompt arguments'
+          Remove-Item $record
+
+          # Prompt input is data, including shell metacharacters in real file names.
+          $metaRom = Join-Path $work 'game & (fixture) ^ 100% !.nds'
+          Set-Content -Encoding ascii $metaRom 'fixture'
+          $r = Invoke-Entry $bat '' ('"' + $metaRom + '"')
+          Assert-Equal $r.Code 0 'metacharacter prompt status'
+          Assert-Equal (Read-Record $record) "--rom|$metaRom|--backup-type|eeprom64k|--quiet" 'metacharacter prompt arguments'
+          Remove-Item $record
+
+          # Embedded quotes must not turn a pasted prompt value into commands.
+          $r = Invoke-Entry $bat '' ('"' + $rom + '" & echo INJECTED & rem "')
+          Assert-Equal $r.Code 1 'malicious ROM prompt status'
+          Assert-Match $r.Text 'ROM file not found' 'malicious ROM prompt message'
+          if ($r.Text -match '(?m)^[ \t]*INJECTED[ \t]*\r?$') { throw 'ROM prompt executed an injected command' }
+          if (Test-Path $record) { throw 'build tool must not run for a malicious ROM prompt' }
+
+          # Argument form with --godot and a save-chip override.
+          $env:DQ9_BACKUP_TYPE = 'flash512k'
+          try { $r = Invoke-Entry $bat ('"' + $rom + '" --godot') } finally { $env:DQ9_BACKUP_TYPE = $null }
+          Assert-Equal $r.Code 0 'godot status'
+          Assert-Equal (Read-Record $record) "--rom|$rom|--backup-type|flash512k|--quiet|--godot|--fetch-godot-editor" 'godot arguments'
+          Remove-Item $record
+
+          # Every supported chip name is accepted exactly and forwarded as one argument.
+          foreach ($backup in @('auto', 'eeprom512b', 'eeprom8k', 'eeprom64k', 'eeprom128k',
+                                 'flash256k', 'flash512k', 'flash1m', 'flash8m')) {
+            $env:DQ9_BACKUP_TYPE = $backup
+            try { $r = Invoke-Entry $bat ('"' + $rom + '"') } finally { $env:DQ9_BACKUP_TYPE = $null }
+            Assert-Equal $r.Code 0 "backup type $backup status"
+            Assert-Equal (Read-Record $record) "--rom|$rom|--backup-type|$backup|--quiet" "backup type $backup arguments"
+            Remove-Item $record
+          }
+
+          # Environment values must never be interpreted as cmd syntax, even with embedded quotes.
+          foreach ($backup in @('eeprom64k & echo INJECTED',
+                                 'eeprom64k" & echo INJECTED & rem "',
+                                 'eeprom64k|echo INJECTED', 'eeprom64k^&echo INJECTED',
+                                 'eeprom64k --godot', 'eeprom64kextra', 'eeprom64k ',
+                                 'EEPROM64K', '"eeprom64k"', "eeprom64k`r`neeprom8k")) {
+            $env:DQ9_BACKUP_TYPE = $backup
+            try { $r = Invoke-Entry $bat ('"' + $rom + '"') } finally { $env:DQ9_BACKUP_TYPE = $null }
+            Assert-Equal $r.Code 1 'invalid backup type status'
+            Assert-Match $r.Text 'Unsupported DQ9_BACKUP_TYPE' 'invalid backup type message'
+            if ($r.Text -match 'INJECTED') { throw 'backup type executed or echoed an injected command' }
+            if (Test-Path $record) { throw 'build tool must not run for an invalid backup type' }
+          }
+
+          # A failing build returns status 1 and points at the log.
+          $env:FAKE_EXIT = '5'
+          try { $r = Invoke-Entry $bat ('"' + $rom + '"') } finally { $env:FAKE_EXIT = $null }
+          Assert-Equal $r.Code 1 'failed build status'
+          Assert-Match $r.Text 'BUILD-DQ9 failed' 'failed build message'
+          Assert-Match $r.Text 'build-log\.txt' 'failed build log hint'
+          Remove-Item $record
+
+          # Missing ROM: status 1, no build. Empty prompt: usage and status 2.
+          $r = Invoke-Entry $bat ('"' + (Join-Path $work 'missing.nds') + '"')
+          Assert-Equal $r.Code 1 'missing ROM status'
+          Assert-Match $r.Text 'ROM file not found' 'missing ROM message'
+          if (Test-Path $record) { throw 'build tool must not run for a missing ROM' }
+          $r = Invoke-Entry $bat '' ''
+          Assert-Equal $r.Code 2 'empty prompt status'
+          Assert-Match $r.Text 'Usage' 'empty prompt message'
+
+          # ---- PLAY-GODOT.bat argument and exit-status forwarding to a recording run_godot.ps1 ----
+          $godot = Join-Path $work 'godot kit'
+          New-Item -ItemType Directory -Force (Join-Path $godot 'tools') | Out-Null
+          Copy-Item tools/windows/PLAY-GODOT.bat $godot
+          @'
+          Set-Content -Encoding ascii (Join-Path (Split-Path $PSScriptRoot -Parent) 'godot-record.txt') ($args -join '|')
+          exit ([int]$env:FAKE_EXIT)
+          '@ | Set-Content -Encoding ascii (Join-Path $godot 'tools/run_godot.ps1')
+          $playGodot = Join-Path $godot 'PLAY-GODOT.bat'
+          $godotRecord = Join-Path $godot 'godot-record.txt'
+
+          $r = Invoke-Entry $playGodot
+          Assert-Equal $r.Code 0 'godot launcher status'
+          Assert-Equal (Read-Record $godotRecord) '--menu' 'godot launcher arguments'
+          Remove-Item $godotRecord
+
+          $r = Invoke-Entry $playGodot ('"' + $rom + '"')
+          Assert-Equal $r.Code 0 'godot direct status'
+          Assert-Equal (Read-Record $godotRecord) "en|--rom|$rom" 'godot direct arguments'
+          Remove-Item $godotRecord
+
+          $r = Invoke-Entry $playGodot ('"' + $rom + '" de')
+          Assert-Equal (Read-Record $godotRecord) "de|--rom|$rom" 'godot language arguments'
+          Remove-Item $godotRecord
+
+          $env:FAKE_EXIT = '7'
+          try { $r = Invoke-Entry $playGodot ('"' + $rom + '"') } finally { $env:FAKE_EXIT = $null }
+          Assert-Equal $r.Code 7 'godot failure status'
+          Assert-Match $r.Text 'status 7' 'godot failure message'
+
+          # ---- Real run_godot.ps1 on a cold project, with a ROM-free native Godot fixture ----
+          $cold = Join-Path $work 'cold Godot ! kit'
+          $coldTools = Join-Path $cold 'tools'
+          $project = Join-Path $cold 'godot'
+          $bin = Join-Path $project 'bin'
+          New-Item -ItemType Directory -Force $coldTools, $bin | Out-Null
+          Copy-Item tools/windows/PLAY-GODOT.bat $cold
+          Copy-Item tools/run_godot.ps1 $coldTools
+          Set-Content -Encoding ascii (Join-Path $project 'project.godot') '[application]'
+          $fixtureAssets = Join-Path $project 'assets\fonts'
+          New-Item -ItemType Directory -Force $fixtureAssets | Out-Null
+          Set-Content -Encoding ascii (Join-Path $fixtureAssets 'font.ttf.import') 'path="res://.godot/imported/font.fontdata"'
+          foreach ($dll in @('dq9_godot.windows.template_release.x86_64.dll', 'dsr_session.dll')) {
+            Set-Content -Encoding ascii (Join-Path $bin $dll) 'ROM-free fixture, not a DLL'
+          }
+          $coldRecord = Join-Path $cold 'normal launches !.txt'
+          $coldSave = Join-Path $cold 'save directory !/fixture save !.sav'
+          $coldExe = Join-Path $cold 'fake Godot !.exe'
+          $coldSource = Join-Path $work 'cold-godot-fixture.c'
+          @'
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <direct.h>
+          int main(int argc, char **argv) {
+              FILE *record = fopen(getenv("GODOT_FIXTURE_RECORD"), "ab");
+              if (!record) return 30;
+              for (int i = 1; i < argc; ++i)
+                  fprintf(record, "%s%s", i == 1 ? "" : "|", argv[i]);
+              fputc('\n', record);
+              fclose(record);
+              if (argc == 7 && strcmp(argv[1], "--headless") == 0 &&
+                  strcmp(argv[2], "--path") == 0 &&
+                  strcmp(argv[3], getenv("GODOT_FIXTURE_PROJECT")) != 0 &&
+                  strcmp(argv[4], "--editor") == 0 &&
+                  strcmp(argv[5], "--import") == 0 &&
+                  strcmp(argv[6], "--quit") == 0) {
+                  char path[4096];
+                  snprintf(path, sizeof(path), "%s/.godot", argv[3]);
+                  if (_mkdir(path)) return 35;
+                  snprintf(path, sizeof(path), "%s/.godot/imported", argv[3]);
+                  if (_mkdir(path)) return 36;
+                  snprintf(path, sizeof(path), "%s/.godot/imported/font.fontdata", argv[3]);
+                  FILE *asset = fopen(path, "wb");
+                  if (!asset) return 37;
+                  fclose(asset);
+                  return 0;
+              }
+              if (argc != 11 ||
+                  strcmp(argv[1], "--path") != 0 ||
+                  strcmp(argv[2], getenv("GODOT_FIXTURE_PROJECT")) != 0 ||
+                  strcmp(argv[3], "--") != 0 ||
+                  strcmp(argv[4], "--language") != 0 ||
+                  strcmp(argv[5], "de") != 0 ||
+                  strcmp(argv[6], "--save") != 0 ||
+                  strcmp(argv[7], getenv("DQ9_SAVE")) != 0 ||
+                  strcmp(argv[8], "--autostart") != 0 ||
+                  strcmp(argv[9], "--rom") != 0 ||
+                  strcmp(argv[10], getenv("GODOT_FIXTURE_ROM")) != 0) {
+                  fputs("Cold launch arguments were not preserved.\n", stderr);
+                  return 32;
+              }
+              FILE *rom = fopen(argv[10], "rb");
+              if (!rom) return 33;
+              int first = fgetc(rom);
+              fclose(rom);
+              if (first != 'f') return 34;
+              return 7;
+          }
+          '@ | Set-Content -Encoding ascii $coldSource
+          python -m ziglang cc $coldSource -o $coldExe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $coldBat = Join-Path $cold 'PLAY-GODOT.bat'
+          $cache = Join-Path $project '.godot'
+          if (Test-Path $cache) { throw 'Cold fixture unexpectedly has a Godot cache' }
+          $savedGodotEnv = @{}
+          foreach ($name in @('GODOT', 'DQ9_SAVE', 'TEMP', 'TMP', 'GODOT_FIXTURE_RECORD', 'GODOT_FIXTURE_PROJECT', 'GODOT_FIXTURE_ROM')) {
+            $savedGodotEnv[$name] = [Environment]::GetEnvironmentVariable($name)
+          }
+          try {
+            $tempBrackets = Join-Path $cold 'temp [brackets]'
+            New-Item -ItemType Directory -Force -Path $tempBrackets | Out-Null
+            $env:TEMP = $tempBrackets
+            $env:TMP = $tempBrackets
+            $env:GODOT = $coldExe
+            $env:DQ9_SAVE = $coldSave
+            $env:GODOT_FIXTURE_RECORD = $coldRecord
+            $env:GODOT_FIXTURE_PROJECT = $project
+            $env:GODOT_FIXTURE_ROM = $rom
+            $r = Invoke-Entry $coldBat ('"' + $rom + '" de')
+            Assert-Equal $r.Code 7 'real cold Godot propagated status'
+            Assert-Match $r.Text 'status 7' 'real cold Godot failure message'
+            $coldCalls = [IO.File]::ReadAllLines($coldRecord)
+            Assert-Equal $coldCalls.Length 2 'cold Godot import and launch count'
+            Assert-Match $coldCalls[0] '^--headless\|--path\|.+dq9-godot-import-.+\|--editor\|--import\|--quit$' 'cold Godot scratch import arguments'
+            if (-not $coldCalls[0].Contains('temp [brackets]')) { throw 'Scratch import did not use bracketed TEMP' }
+            Assert-Equal $coldCalls[1] "--path|$project|--|--language|de|--save|$coldSave|--autostart|--rom|$rom" 'cold Godot native arguments'
+
+            $env:GODOT = Join-Path $cold 'missing Godot !.exe'
+            $r = Invoke-Entry $coldBat ('"' + $rom + '" de')
+            Assert-Equal $r.Code 1 'missing Godot executable status'
+            Assert-Match $r.Text 'No Godot 4\.5 editor found' 'missing Godot executable message'
+
+            $env:GODOT = Join-Path $cold 'unstartable Godot !.exe'
+            Set-Content -Encoding ascii $env:GODOT 'ROM-free text, not an executable'
+            $r = Invoke-Entry $coldBat ('"' + $rom + '" de')
+            Assert-Equal $r.Code 1 'unstartable Godot executable status'
+            Assert-Match $r.Text 'Could not start Godot executable' 'unstartable Godot executable message'
+            Assert-Equal ([IO.File]::ReadAllLines($coldRecord).Length) 2 'failed starts must not invoke native Godot'
+            if (-not (Test-Path (Join-Path $cache 'imported\font.fontdata'))) { throw 'Imported asset missing from project cache' }
+          } finally {
+            foreach ($name in $savedGodotEnv.Keys) {
+              [Environment]::SetEnvironmentVariable($name, $savedGodotEnv[$name])
+            }
+          }
+          Write-Host 'BUILD-DQ9 and PLAY-GODOT entry points behave as specified.'
+          exit 0
+      - name: Check diagnostics entry point and privacy (ROM-free)
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $kit = Join-Path $env:RUNNER_TEMP 'DQ9 diagnostics ! élodie'
+          New-Item -ItemType Directory -Force (Join-Path $kit 'tools'), (Join-Path $kit 'build') | Out-Null
+          Copy-Item tools/windows/COLLECT-DIAGNOSTICS.bat $kit
+          Copy-Item tools/collect_diagnostics.py, tools/audit_package.py (Join-Path $kit 'tools')
+          Set-Content -Encoding utf8 (Join-Path $kit 'build/build-log.txt') @(
+            "fixture $kit $env:USERPROFILE"
+            'image /mnt/external-like/private/x.nds'
+            'image D:\Games\x.nds'
+          )
+          '[ "tools/collect_diagnostics.py", "COLLECT-DIAGNOSTICS.bat" ]' | Set-Content -Encoding ascii (Join-Path $kit 'script-paths.json')
+          & (Join-Path $kit 'COLLECT-DIAGNOSTICS.bat')
+          $status = $LASTEXITCODE
+          if ($status -ne 0) { throw "Diagnostics returned $status instead of 0" }
+          $zips = @(Get-ChildItem $kit -Filter 'diagnostics-*.zip')
+          if ($zips.Count -ne 1) { throw 'Expected exactly one diagnostics ZIP' }
+          $env:DQ9_DIAGNOSTICS_FIXTURE = $kit
+          @'
+          import json, os, pathlib, zipfile
+          root = pathlib.Path(os.environ["DQ9_DIAGNOSTICS_FIXTURE"])
+          expected = {"system.json", "tools.json", "configuration.json", "binaries.json", "script-sha256.json", "build-log-tail.txt"}
+          with zipfile.ZipFile(next(root.glob("diagnostics-*.zip"))) as archive:
+              assert set(archive.namelist()) == expected
+              for name in archive.namelist():
+                  text = archive.read(name).decode("utf-8")
+                  assert str(root).casefold() not in text.casefold()
+                  assert os.environ["USERPROFILE"].casefold() not in text.casefold()
+                  if name.endswith(".json"):
+                      json.loads(text)
+              tail = archive.read("build-log-tail.txt").decode("utf-8")
+              assert tail.splitlines() == ["fixture <path>", "image <path>", "image <path>"]
+              assert "/mnt/external-like" not in tail and "D:\\Games" not in tail
+              assert len(json.loads(archive.read("script-sha256.json"))) == 2
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # A forged manifest must fail closed, preserve the original ZIP and
+          # forward exit 2 through the real batch wrapper.
+          '[ "../outside.py" ]' | Set-Content -Encoding ascii (Join-Path $kit 'script-paths.json')
+          & (Join-Path $kit 'COLLECT-DIAGNOSTICS.bat')
+          $status = $LASTEXITCODE
+          if ($status -ne 2) { throw "Diagnostics refusal returned $status instead of 2" }
+          if (@(Get-ChildItem $kit -Filter 'diagnostics-*.zip').Count -ne 1) { throw 'Refusal created a ZIP' }
+          python -m unittest discover -s tests -p test_collect_diagnostics.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          exit 0
+      - name: Audit source-only Windows kit
+        run: python tools/package_windows_kit.py --tag ci
+
+# This workflow builds and tests the host runtime only; it uploads nothing.
+# A generated-game build requires a separately supplied generated-code directory.
+# See docs/BUILDING_WINDOWS.md for local build configuration.
