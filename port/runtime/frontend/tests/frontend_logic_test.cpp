@@ -413,5 +413,72 @@ int main() {
     for (int chunk = 0; chunk < 1000; ++chunk)
         total_output_frames += resample_stereo_cubic(source.data(), 100, 32768.0, 48000, drift).size() / 2;
     assert(std::abs(static_cast<double>(total_output_frames) - (100000.0 * 48000.0 / 32768.0)) <= 1.0);
+
+    // Analog sticks: radial dead zone, exact angle, rescaled length.
+    {
+        const auto near = [](float a, float b) { return std::fabs(a - b) < 1e-3f; };
+        assert(!analog_stick(0, 0, 7000).active);
+        assert(!analog_stick(4000, -4000, 7000).active);          // |v| ~ 5657 < 7000
+        const auto full = analog_stick(32767, 0, 7000);
+        assert(full.active && near(full.x, 1.0f) && near(full.y, 0.0f));
+        // 30 degrees up-right at full deflection keeps its angle.
+        const auto angled = analog_stick(28377, -16384, 7000);
+        assert(angled.active);
+        assert(near(std::atan2(-angled.y, angled.x), std::atan2(16384.0f, 28377.0f)));
+        assert(near(std::sqrt(angled.x * angled.x + angled.y * angled.y), 1.0f));
+        // Just past the dead zone the length starts near zero, not at the edge value.
+        const auto light = analog_stick(7500, 0, 7000);
+        assert(light.active && light.x > 0.0f && light.x < 0.05f);
+        // Corners of square-gated pads never exceed length 1.
+        const auto corner = analog_stick(32767, 32767, 7000);
+        assert(std::sqrt(corner.x * corner.x + corner.y * corner.y) <= 1.0001f);
+        assert(analog_stick(32767, 0, 0).active);                   // dead zone 0
+
+        assert(dpad_from_vector({}) == 0);
+        assert(dpad_from_vector({true, 1.0f, 0.0f}) == kBtnRight);
+        assert(dpad_from_vector({true, -0.7f, -0.7f}) == (kBtnLeft | kBtnUp));
+        assert(dpad_from_vector({true, 0.3f, 0.95f}) == kBtnDown);
+
+        TouchSticks sticks;
+        sticks.configure(100.0f, 0.15f);
+        // Left half: move stick centred where the thumb lands.
+        sticks.finger_down(7, 200.0f, 500.0f, 1600.0f);
+        assert(sticks.move_stick().held && !sticks.aim_stick().held);
+        assert(!sticks.move().active);                              // no offset yet
+        sticks.finger_motion(7, 200.0f + 50.0f * 0.8660254f, 500.0f - 50.0f * 0.5f);
+        const auto move = sticks.move();
+        assert(move.active);
+        assert(near(std::atan2(-move.y, move.x), 0.5235988f));       // 30 degrees
+        // Dragging past the ring clamps the knob but keeps the direction.
+        sticks.finger_motion(7, 200.0f - 900.0f, 500.0f);
+        assert(near(sticks.move().x, -1.0f) && near(sticks.move().y, 0.0f));
+        assert(near(sticks.move_stick().x, 100.0f));
+        // Right half: aim stick, independent finger.
+        sticks.finger_down(9, 1300.0f, 400.0f, 1600.0f);
+        sticks.finger_motion(9, 1300.0f, 400.0f + 80.0f);
+        assert(sticks.aim().active && sticks.aim().y > 0.0f && near(sticks.aim().x, 0.0f));
+        // A third finger on an occupied side is ignored; lifting it changes nothing.
+        sticks.finger_down(11, 300.0f, 300.0f, 1600.0f);
+        assert(sticks.move_stick().finger == 7);
+        sticks.finger_up(11);
+        assert(sticks.move_stick().held);
+        sticks.finger_up(7);
+        assert(!sticks.move_stick().held && !sticks.move().active && sticks.aim().active);
+        sticks.clear();
+        assert(!sticks.aim().active);
+    }
+    {
+        auto config = default_config();
+        config.frontend.twin_stick = false;
+        config.frontend.analog_deadzone = 9000;
+        config.frontend.proportional_speed = true;
+        config.frontend.touch_sticks = true;
+        config.frontend.touch_stick_size = 22;
+        const auto decoded = parse_config(serialize_config(config));
+        assert(!decoded.frontend.twin_stick && decoded.frontend.analog_deadzone == 9000);
+        assert(decoded.frontend.proportional_speed && decoded.frontend.touch_sticks);
+        assert(decoded.frontend.touch_stick_size == 22);
+        assert(parse_config("touch_stick_size=99\n").frontend.touch_stick_size == 45);
+    }
     std::cout << "frontend pure logic tests passed\n";
 }

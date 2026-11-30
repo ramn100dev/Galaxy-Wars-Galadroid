@@ -1,0 +1,97 @@
+#include "galaxies_controls.h"
+
+#include <dsr/cpu.h>
+#include <dsr/machine.h>
+
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+
+// Guest facts (European ROM YGLP, ARM9 main module), found by watching writes to
+// the ship object and reading the code around them:
+//
+//   func_02014844  once per game tick: reads KEYINPUT, clears the move vector,
+//                  then calls func_02013d5c (D-pad or face buttons -> move),
+//                  func_02013e94 (face buttons or D-pad -> aim) and
+//                  func_0201420c (stylus -> aim or move) depending on the
+//                  profile's control options.
+//   0x021a8d60     move vector {x, y}, 20.12 fixed point (0x1000 = 1.0), +y down.
+//                  The ship (func_02016c5c) thrusts with vector * acceleration
+//                  only while |v|^2 > 0x333 (|v| > ~0.447), and turns its hull
+//                  toward atan2(v).
+//   0x021a8d68     aim vector, same format; any non-zero direction fires.
+namespace galaxies {
+namespace {
+
+constexpr std::uint32_t kInputTick = 0x02014844u;
+constexpr std::uint64_t kInputTickHash = 0x87e91f3b0dfc0248ull;
+constexpr std::uint32_t kMoveVector = 0x021a8d60u;
+constexpr std::uint32_t kAimVector = 0x021a8d68u;
+// Smallest move length the ship still thrusts with (see above), plus a margin.
+constexpr float kMinThrust = 0.46f;
+
+struct Vector {
+    std::atomic<bool> active{false};
+    std::atomic<std::int32_t> x{0};
+    std::atomic<std::int32_t> y{0};
+};
+
+Vector g_move;
+Vector g_aim;
+dsr::GuestFn g_original_input_tick = nullptr;
+
+std::int32_t to_fixed(float value) {
+    return static_cast<std::int32_t>(std::lround(value * 4096.0f));
+}
+
+// Stores the direction of (x, y) with the given length; false when there is none.
+bool store(Vector& out, bool active, float x, float y, float length_for_unit) {
+    const float length = std::sqrt(x * x + y * y);
+    if (!active || !(length > 1e-4f)) {
+        out.active.store(false, std::memory_order_relaxed);
+        return false;
+    }
+    out.x.store(to_fixed(x / length * length_for_unit), std::memory_order_relaxed);
+    out.y.store(to_fixed(y / length * length_for_unit), std::memory_order_relaxed);
+    out.active.store(true, std::memory_order_relaxed);
+    return true;
+}
+
+void write_vector(dsr::Cpu* cpu, std::uint32_t address, const Vector& v) {
+    cpu->m->write32(dsr::CpuId::Arm9, address,
+                    static_cast<std::uint32_t>(v.x.load(std::memory_order_relaxed)));
+    cpu->m->write32(dsr::CpuId::Arm9, address + 4,
+                    static_cast<std::uint32_t>(v.y.load(std::memory_order_relaxed)));
+}
+
+void input_tick_hook(dsr::Cpu* cpu) {
+    g_original_input_tick(cpu);
+    if (g_move.active.load(std::memory_order_relaxed)) write_vector(cpu, kMoveVector, g_move);
+    if (g_aim.active.load(std::memory_order_relaxed)) write_vector(cpu, kAimVector, g_aim);
+}
+
+} // namespace
+
+InstallResult install_controls(dsr::Machine& machine) {
+    if (!machine.replace_function(dsr::CpuId::Arm9, -1, kInputTick, kInputTickHash,
+                                  &input_tick_hook, &g_original_input_tick) ||
+        !g_original_input_tick) {
+        std::fprintf(stderr, "galaxies: input routine not found; analog sticks stay 8-way "
+                             "(this build expects the European ROM)\n");
+        return InstallResult::NotThisGame;
+    }
+    return InstallResult::Installed;
+}
+
+void set_analog_input(const dsr::InputState& input) {
+    // The stick length (0..1] sets the thrust: 1 is the DS full speed, a light push
+    // still clears the ship's own thrust threshold. Frontends that want full speed at
+    // any deflection send unit vectors.
+    const float move_length = std::sqrt(input.move_x * input.move_x + input.move_y * input.move_y);
+    const float thrust = kMinThrust + (1.0f - kMinThrust) * std::fmin(move_length, 1.0f);
+    store(g_move, input.move_active, input.move_x, input.move_y, thrust);
+    store(g_aim, input.aim_active, input.aim_x, input.aim_y, 1.0f);
+}
+
+} // namespace galaxies

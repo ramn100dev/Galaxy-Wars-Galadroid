@@ -55,6 +55,11 @@ void parse_line(const std::string& line, ConfigData& cfg) {
         else if (key == "audio_buffer_ms") cfg.frontend.audio_buffer_ms = std::clamp(std::stoi(value), 20, 500);
         else if (key == "stick_deadzone") cfg.frontend.stick_deadzone = std::clamp(std::stoi(value), 0, 30000);
         else if (key == "dpad_from_stick") cfg.frontend.dpad_from_stick = std::stoi(value) != 0;
+        else if (key == "twin_stick") cfg.frontend.twin_stick = std::stoi(value) != 0;
+        else if (key == "analog_deadzone") cfg.frontend.analog_deadzone = std::clamp(std::stoi(value), 0, 30000);
+        else if (key == "proportional_speed") cfg.frontend.proportional_speed = std::stoi(value) != 0;
+        else if (key == "touch_sticks") cfg.frontend.touch_sticks = std::stoi(value) != 0;
+        else if (key == "touch_stick_size") cfg.frontend.touch_stick_size = std::clamp(std::stoi(value), 5, 45);
         else if (key == "mouse_touch_enabled") cfg.frontend.mouse_touch_enabled = std::stoi(value) != 0;
         else if (key == "controller_guid") cfg.frontend.controller_guid = ui_detail::config_unescape(value);
         else if (key == "language") cfg.language = ui_detail::config_unescape(value);
@@ -312,6 +317,11 @@ std::string serialize_config(const ConfigData& c) {
         << "audio_buffer_ms=" << c.frontend.audio_buffer_ms << '\n'
         << "stick_deadzone=" << c.frontend.stick_deadzone << '\n'
         << "dpad_from_stick=" << (c.frontend.dpad_from_stick ? 1 : 0) << '\n'
+        << "twin_stick=" << (c.frontend.twin_stick ? 1 : 0) << '\n'
+        << "analog_deadzone=" << c.frontend.analog_deadzone << '\n'
+        << "proportional_speed=" << (c.frontend.proportional_speed ? 1 : 0) << '\n'
+        << "touch_sticks=" << (c.frontend.touch_sticks ? 1 : 0) << '\n'
+        << "touch_stick_size=" << c.frontend.touch_stick_size << '\n'
         << "mouse_touch_enabled=" << (c.frontend.mouse_touch_enabled ? 1 : 0) << '\n'
         << "controller_guid=" << ui_detail::config_escape(c.frontend.controller_guid) << '\n'
         << "language=" << ui_detail::config_escape(c.language) << '\n'
@@ -384,6 +394,75 @@ std::string game_language_for_locales(const std::vector<std::string>& preferred)
 
 int fit_window_extent(int wanted, int max_extent) {
     return max_extent > 0 && wanted > max_extent ? max_extent : wanted;
+}
+
+StickVector analog_stick(int raw_x, int raw_y, int deadzone) {
+    constexpr float kFull = 32767.0f;
+    const float x = std::clamp(static_cast<float>(raw_x) / kFull, -1.0f, 1.0f);
+    const float y = std::clamp(static_cast<float>(raw_y) / kFull, -1.0f, 1.0f);
+    const float length = std::sqrt(x * x + y * y);
+    const float dead = std::clamp(static_cast<float>(deadzone) / kFull, 0.0f, 0.95f);
+    if (!(length > dead)) return {};
+    const float scaled = std::min(1.0f, (length - dead) / (1.0f - dead));
+    return {true, x / length * scaled, y / length * scaled};
+}
+
+void TouchSticks::configure(float radius, float deadzone) {
+    radius_ = std::max(1.0f, radius);
+    deadzone_ = std::clamp(deadzone, 0.0f, 0.9f);
+}
+
+TouchSticks::Stick* TouchSticks::stick_for(std::int64_t finger) {
+    if (move_.held && move_.finger == finger) return &move_;
+    if (aim_.held && aim_.finger == finger) return &aim_;
+    return nullptr;
+}
+
+void TouchSticks::finger_down(std::int64_t finger, float x, float y, float window_width) {
+    if (stick_for(finger)) finger_up(finger); // a repeated down restarts that stick
+    Stick& stick = x < window_width * 0.5f ? move_ : aim_;
+    if (stick.held) return; // a second finger on the same side does not steal it
+    stick = {true, finger, x, y, x, y};
+}
+
+void TouchSticks::finger_motion(std::int64_t finger, float x, float y) {
+    Stick* stick = stick_for(finger);
+    if (!stick) return;
+    const float dx = x - stick->origin_x;
+    const float dy = y - stick->origin_y;
+    const float length = std::sqrt(dx * dx + dy * dy);
+    const float scale = length > radius_ ? radius_ / length : 1.0f;
+    stick->x = stick->origin_x + dx * scale;
+    stick->y = stick->origin_y + dy * scale;
+}
+
+void TouchSticks::finger_up(std::int64_t finger) {
+    if (Stick* stick = stick_for(finger)) *stick = {};
+}
+
+void TouchSticks::clear() {
+    move_ = {};
+    aim_ = {};
+}
+
+StickVector TouchSticks::vector(const Stick& stick) const {
+    if (!stick.held) return {};
+    const float x = (stick.x - stick.origin_x) / radius_;
+    const float y = (stick.y - stick.origin_y) / radius_;
+    const float length = std::sqrt(x * x + y * y);
+    if (!(length > deadzone_)) return {};
+    const float scaled = std::min(1.0f, (length - deadzone_) / (1.0f - deadzone_));
+    return {true, x / length * scaled, y / length * scaled};
+}
+
+std::uint16_t dpad_from_vector(const StickVector& stick, float threshold) {
+    if (!stick.active) return 0;
+    std::uint16_t bits = 0;
+    if (stick.x <= -threshold) bits |= kBtnLeft;
+    else if (stick.x >= threshold) bits |= kBtnRight;
+    if (stick.y <= -threshold) bits |= kBtnUp;
+    else if (stick.y >= threshold) bits |= kBtnDown;
+    return bits;
 }
 
 bool is_backup_type_name(std::string_view name) {

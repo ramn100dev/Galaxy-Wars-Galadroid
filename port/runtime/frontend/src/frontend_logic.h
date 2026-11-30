@@ -58,6 +58,51 @@ std::string game_language_for_locales(const std::vector<std::string>& preferred)
 // bigger than the usable desktop area (max_* <= 0 means unknown and leaves the size alone).
 int fit_window_extent(int wanted, int max_extent);
 
+// One analog stick after its dead zone: a vector of length 0..1 (+x right, +y down).
+struct StickVector {
+    bool active = false;
+    float x = 0.0f;
+    float y = 0.0f;
+};
+// Radial dead zone for SDL axes (-32768..32767): inside `deadzone` the stick is
+// released; beyond it the length is rescaled so the dead-zone edge reads 0 and
+// full deflection reads 1, while the angle is kept exactly.
+StickVector analog_stick(int raw_x, int raw_y, int deadzone);
+
+// Two floating on-screen sticks for touch screens. A finger landing on the left
+// half of the window drives the move stick, one on the right half the aim stick;
+// each stick is centred where its finger landed and reads the finger's offset
+// from there, so it works wherever the thumbs rest. Coordinates are window pixels.
+class TouchSticks {
+public:
+    struct Stick {
+        bool held = false;
+        std::int64_t finger = 0;
+        float origin_x = 0.0f, origin_y = 0.0f; // where the finger landed
+        float x = 0.0f, y = 0.0f;               // where it is now (clamped to the ring)
+    };
+    // `radius` is the full-deflection distance in pixels; `deadzone` a fraction of it.
+    void configure(float radius, float deadzone);
+    void finger_down(std::int64_t finger, float x, float y, float window_width);
+    void finger_motion(std::int64_t finger, float x, float y);
+    void finger_up(std::int64_t finger);
+    void clear();
+    StickVector move() const { return vector(move_); }
+    StickVector aim() const { return vector(aim_); }
+    const Stick& move_stick() const { return move_; }
+    const Stick& aim_stick() const { return aim_; }
+    float radius() const { return radius_; }
+
+private:
+    StickVector vector(const Stick& stick) const;
+    Stick* stick_for(std::int64_t finger);
+    Stick move_, aim_;
+    float radius_ = 96.0f;
+    float deadzone_ = 0.15f;
+};
+// D-pad bits that a stick vector stands for in 8-way menus (threshold per axis).
+std::uint16_t dpad_from_vector(const StickVector& stick, float threshold = 0.5f);
+
 // Cartridge save chip choices offered by the launcher; same names as `--backup-type` / [cartridge] backup_type.
 // "auto" leaves the choice to the build's abi.ini or the size of an existing save file.
 inline constexpr std::array<std::string_view, 9> kBackupTypeNames{

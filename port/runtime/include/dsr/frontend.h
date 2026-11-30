@@ -61,6 +61,15 @@ struct InputState {
     bool pen_down = false;
     int pen_x = 0;
     int pen_y = 0;
+    // Optional analog sticks for title hooks (the DS itself has none). Unit range
+    // -1..1, +x right, +y down. `*_active` is false inside the dead zone; then the
+    // game keeps its own D-pad/button/touch result.
+    bool move_active = false;
+    float move_x = 0.0f;
+    float move_y = 0.0f;
+    bool aim_active = false;
+    float aim_x = 0.0f;
+    float aim_y = 0.0f;
     bool lid_closed = false;
     bool quit_requested = false;
     bool fast_forward = false;         // Held fast-forward key or Select+R; works without the debug tool.
@@ -87,6 +96,19 @@ struct FrontendConfig {
     int audio_buffer_ms = 200;
     int stick_deadzone = 12000;
     bool dpad_from_stick = true;
+    // Twin-stick play (titles that hook InputState::move_*/aim_*): left stick moves at
+    // any angle, right stick aims (unless R3 stylus mode is on). Radial dead zone in
+    // SDL axis units; proportional_speed scales thrust with stick deflection.
+    bool twin_stick = true;
+    int analog_deadzone = 7000;
+    bool proportional_speed = false;
+    // Floating on-screen sticks for touch screens (left half moves, right half aims).
+#if defined(__ANDROID__)
+    bool touch_sticks = true;
+#else
+    bool touch_sticks = false;
+#endif
+    int touch_stick_size = 16; // full-deflection radius, percent of the window's shorter side
     bool mouse_touch_enabled = true;
     // Optional hi-res 3D: integer scale (1 = native, off; 1-4) of the second 3D render the
     // host composes over the native top-screen frame. `gpu3d_scale_explicit` marks a value

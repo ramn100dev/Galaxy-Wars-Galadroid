@@ -10,6 +10,7 @@
 #include <SDL.h>
 
 #include <algorithm>
+#include <cmath>
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -191,10 +192,40 @@ public:
         }
         return true;
     }
+    // Ring + knob for each held on-screen stick, translucent so the game shows through.
+    void draw_touch_sticks() {
+        const auto disc = [&](float cx, float cy, float radius, SDL_Color color) {
+            constexpr int kSegments = 40;
+            std::array<SDL_Vertex, kSegments + 1> vertices{};
+            std::array<int, kSegments * 3> indices{};
+            vertices[0] = {{cx, cy}, color, {0.0f, 0.0f}};
+            for (int i = 0; i < kSegments; ++i) {
+                const float angle = 6.2831853f * static_cast<float>(i) / kSegments;
+                vertices[i + 1] = {{cx + std::cos(angle) * radius, cy + std::sin(angle) * radius}, color, {0.0f, 0.0f}};
+                indices[i * 3] = 0;
+                indices[i * 3 + 1] = i + 1;
+                indices[i * 3 + 2] = (i + 1) % kSegments + 1;
+            }
+            SDL_RenderGeometry(renderer_, nullptr, vertices.data(), static_cast<int>(vertices.size()),
+                               indices.data(), static_cast<int>(indices.size()));
+        };
+        SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+        const float radius = touch_sticks_.radius();
+        for (const auto* stick : {&touch_sticks_.move_stick(), &touch_sticks_.aim_stick()}) {
+            if (!stick->held) continue;
+            const bool aim = stick == &touch_sticks_.aim_stick();
+            const Uint8 r = aim ? 255 : 120, g = aim ? 120 : 255, b = aim ? 80 : 120;
+            disc(stick->origin_x, stick->origin_y, radius, SDL_Color{r, g, b, 40});
+            disc(stick->x, stick->y, radius * 0.42f, SDL_Color{r, g, b, 120});
+        }
+        SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_NONE);
+    }
     void poll(InputState& state) override {
         // InputState survives between polls for pen/lid state. Buttons are a
         // fresh keyboard/controller snapshot, not a set of latched presses.
         state.buttons = 0;
+        state.move_active = false;
+        state.aim_active = false;
         state.editor_events.clear();
         state.menu_actions.clear();
         state.editor_buttons = 0;
@@ -256,7 +287,10 @@ public:
                 state.quit_requested = true; // main loop exits and flushes the save
             }
             if (event.type == SDL_WINDOWEVENT) {
-                if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) window_unfocused_ = true;
+                if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+                    window_unfocused_ = true;
+                    touch_sticks_.clear(); // a finger lifted while away never reports FINGERUP
+                }
                 else if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) window_unfocused_ = false;
             }
             if (event.type == SDL_CONTROLLERDEVICEADDED) open_controller(event.cdevice.which);
@@ -436,6 +470,21 @@ public:
                     continue;
                 }
             }
+            if (config_.touch_sticks && (event.type == SDL_FINGERDOWN || event.type == SDL_FINGERMOTION || event.type == SDL_FINGERUP)) {
+                int width = 0, height = 0; SDL_GetRendererOutputSize(renderer_, &width, &height);
+                const float x = event.tfinger.x * static_cast<float>(width);
+                const float y = event.tfinger.y * static_cast<float>(height);
+                touch_sticks_.configure(static_cast<float>(std::min(width, height)) * static_cast<float>(config_.touch_stick_size) / 100.0f, 0.15f);
+                if (event.type == SDL_FINGERDOWN) touch_sticks_.finger_down(event.tfinger.fingerId, x, y, static_cast<float>(width));
+                else if (event.type == SDL_FINGERMOTION) touch_sticks_.finger_motion(event.tfinger.fingerId, x, y);
+                else touch_sticks_.finger_up(event.tfinger.fingerId);
+                continue;
+            }
+            // With on-screen sticks, SDL's touch-synthesised mouse must not also press the stylus.
+            if (config_.touch_sticks &&
+                ((event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) ? event.button.which == SDL_TOUCH_MOUSEID
+                 : event.type == SDL_MOUSEMOTION && event.motion.which == SDL_TOUCH_MOUSEID))
+                continue;
             if (config_.mouse_touch_enabled && (event.type == SDL_FINGERDOWN || event.type == SDL_FINGERMOTION || event.type == SDL_FINGERUP)) {
                 int width = 0, height = 0; SDL_GetRendererOutputSize(renderer_, &width, &height);
                 const int x = static_cast<int>(event.tfinger.x * width), y = static_cast<int>(event.tfinger.y * height);
@@ -487,6 +536,22 @@ public:
                     state.buttons |= static_cast<std::uint16_t>(1u << i);
             }
         }
+        if (config_.touch_sticks && !annotation_route && !menu_route) {
+            const auto move = touch_sticks_.move();
+            const auto aim = touch_sticks_.aim();
+            // The move stick also drives 8-way menus; the game only sees its exact angle in play.
+            state.buttons |= frontend_detail::dpad_from_vector(move);
+            if (config_.twin_stick && move.active) {
+                state.move_active = true;
+                state.move_x = move.x;
+                state.move_y = move.y;
+            }
+            if (config_.twin_stick && aim.active) {
+                state.aim_active = true;
+                state.aim_x = aim.x;
+                state.aim_y = aim.y;
+            }
+        }
         select_controller();
         if (controller_ && SDL_GameControllerGetAttached(controller_)) {
             for (int button = 0; button < SDL_CONTROLLER_BUTTON_MAX; ++button)
@@ -497,6 +562,14 @@ public:
             if (config_.dpad_from_stick) {
                 if (dx < -config_.stick_deadzone) state.buttons |= kBtnLeft; else if (dx > config_.stick_deadzone) state.buttons |= kBtnRight;
                 if (dy < -config_.stick_deadzone) state.buttons |= kBtnUp; else if (dy > config_.stick_deadzone) state.buttons |= kBtnDown;
+            }
+            if (config_.twin_stick) {
+                const auto move = frontend_detail::analog_stick(dx, dy, config_.analog_deadzone);
+                if (move.active) {
+                    state.move_active = true;
+                    state.move_x = move.x;
+                    state.move_y = move.y;
+                }
             }
             const bool annotation_open = annotation_route;
             const bool select = (state.buttons & kBtnSelect) != 0;
@@ -540,6 +613,16 @@ public:
 
             if (!annotation_open && r3_down && !r3_pressed_ && !select) stylus_mode_ = !stylus_mode_;
             r3_pressed_ = r3_down;
+            if (config_.twin_stick && !stylus_mode_ && !annotation_open) {
+                const auto aim = frontend_detail::analog_stick(
+                    SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_RIGHTX),
+                    SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_RIGHTY), config_.analog_deadzone);
+                if (aim.active) {
+                    state.aim_active = true;
+                    state.aim_x = aim.x;
+                    state.aim_y = aim.y;
+                }
+            }
             if (!annotation_open && stylus_mode_) {
                 const Sint16 sx = SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_RIGHTX);
                 const Sint16 sy = SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_RIGHTY);
@@ -629,11 +712,21 @@ public:
             pause_chord_active_ = false;
             pause_chord_fired_ = false;
         }
+        if (state.move_active && !config_.proportional_speed) {
+            // Full DS speed at any angle; only the direction comes from the stick.
+            const float length = std::sqrt(state.move_x * state.move_x + state.move_y * state.move_y);
+            if (length > 0.0f) {
+                state.move_x /= length;
+                state.move_y /= length;
+            }
+        }
         fast_forward_active_ = state.fast_forward;
         state.window_unfocused = config_.pause_when_unfocused && window_unfocused_;
         if (menu_route) {
             state.buttons = 0;
             state.pen_down = false;
+            state.move_active = false;
+            state.aim_active = false;
             if (controller_ && SDL_GameControllerGetAttached(controller_)) {
                 std::uint16_t buttons = 0;
                 if (SDL_GameControllerGetButton(controller_, SDL_CONTROLLER_BUTTON_DPAD_UP)) buttons |= 1u;
@@ -700,6 +793,7 @@ public:
             if (rects.top.w) SDL_RenderCopy(renderer_, textures_[1], nullptr, &top_rect);
             if (rects.bottom.w) SDL_RenderCopy(renderer_, textures_[0], nullptr, &bottom_rect);
         }
+        if (config_.touch_sticks) draw_touch_sticks();
         if (stylus_mode_) {
             const SDL_Rect cursor{rects.bottom.x + cursor_x_ * rects.bottom.w / 256 - 3, rects.bottom.y + cursor_y_ * rects.bottom.h / 192 - 3, 7, 7};
             SDL_SetRenderDrawColor(renderer_, 255, 255, 255, 255); SDL_RenderDrawRect(renderer_, &cursor);
@@ -1522,6 +1616,7 @@ private:
     bool initialized_ = false, swapped_ = false, stylus_mode_ = false, r3_pressed_ = false;
     bool select_l_held_ = false, select_r3_held_ = false, select_start_held_ = false;
     int cursor_x_ = 128, cursor_y_ = 96;
+    frontend_detail::TouchSticks touch_sticks_;
     double source_position_ = 0.0;
     std::vector<std::int16_t> resampled_audio_;
     std::chrono::steady_clock::time_point next_frame_{};

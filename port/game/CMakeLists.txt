@@ -36,7 +36,7 @@ if(NOT DQ9_BUILD_SDL)
 endif()
 
 find_package(Threads REQUIRED)
-add_executable(dq9 main.cpp debug_tool.cpp debug_workflow_test.cpp)
+add_executable(dq9 main.cpp debug_tool.cpp debug_workflow_test.cpp galaxies_controls.cpp)
 if(WIN32)
   set_target_properties(dq9 PROPERTIES WIN32_EXECUTABLE TRUE)
 endif()

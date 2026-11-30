@@ -18,6 +18,7 @@
 #include <string_view>
 #include <limits>
 #include <cstdint>
+#include <cmath>
 #include <ctime>
 #include <cinttypes>
 
@@ -41,6 +42,7 @@
 #include "debug_tool.h"
 #include "debug_workflow_test.h"
 #include "frame_spec.h"
+#include "galaxies_controls.h"
 
 namespace {
 using FrameIndex = std::int64_t;
@@ -50,6 +52,8 @@ struct ScriptedInput {
     std::uint16_t buttons = 0;
     int x = -1;
     int y = -1;
+    // Optional analog sticks in thousandths (-1000..1000); 0 0 = released.
+    int move_x = 0, move_y = 0, aim_x = 0, aim_y = 0;
 };
 
 struct Options {
@@ -319,18 +323,29 @@ std::map<FrameIndex, ScriptedInput> load_script(const std::filesystem::path& pat
         std::fprintf(stderr, "dq9: cannot read input script %s\n", path.string().c_str());
         std::exit(2);
     }
-    FrameIndex frame;
-    unsigned mask;
-    int x, y;
-    for (;;) {
-        in >> std::ws;
-        if (in.eof()) break;
-        if (!(in >> frame >> mask >> x >> y)) {
-            std::fprintf(stderr, "dq9: input script %s: malformed entry after %zu valid line(s); expected `frame mask x y`\n",
+    // `frame mask x y`, optionally followed by `move_x move_y aim_x aim_y` (thousandths).
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream fields(line);
+        FrameIndex frame;
+        unsigned mask;
+        int x, y;
+        fields >> std::ws;
+        if (fields.eof()) continue;
+        if (!(fields >> frame >> mask >> x >> y)) {
+            std::fprintf(stderr, "dq9: input script %s: malformed entry after %zu valid line(s); expected `frame mask x y [move_x move_y aim_x aim_y]`\n",
                          path.string().c_str(), script.size());
             std::exit(2);
         }
-        script[frame] = ScriptedInput{static_cast<std::uint16_t>(mask), x, y};
+        ScriptedInput entry{static_cast<std::uint16_t>(mask), x, y};
+        fields >> std::ws;
+        if (!fields.eof() &&
+            !(fields >> entry.move_x >> entry.move_y >> entry.aim_x >> entry.aim_y)) {
+            std::fprintf(stderr, "dq9: input script %s: incomplete analog columns at frame %lld\n",
+                         path.string().c_str(), static_cast<long long>(frame));
+            std::exit(2);
+        }
+        script[frame] = entry;
     }
     return script;
 }
@@ -683,6 +698,8 @@ int main(int argc, char** argv) {
     }
     dsr::Session session(mc);
     dsr::Machine& machine = session.machine();
+    // Twin-stick controls; a no-op (with a notice) on any other image.
+    galaxies::install_controls(machine);
     if (auto* card = machine.game_card()) {
         card->set_save_backup_limit(opt.save_backups);
         if (opt.restore_save) {
@@ -1522,6 +1539,13 @@ int main(int argc, char** argv) {
                 in.pen_down = it->second.x >= 0;
                 in.pen_x = it->second.x;
                 in.pen_y = it->second.y;
+                const ScriptedInput& s = it->second;
+                in.move_active = s.move_x != 0 || s.move_y != 0;
+                in.move_x = static_cast<float>(s.move_x) / 1000.0f;
+                in.move_y = static_cast<float>(s.move_y) / 1000.0f;
+                in.aim_active = s.aim_x != 0 || s.aim_y != 0;
+                in.aim_x = static_cast<float>(s.aim_x) / 1000.0f;
+                in.aim_y = static_cast<float>(s.aim_y) / 1000.0f;
             }
         }
         in.debug_actions = 0;
@@ -1531,10 +1555,18 @@ int main(int argc, char** argv) {
         if (annotation_open) {
             in.buttons = 0;
             in.pen_down = false;
+            in.move_active = false;
+            in.aim_active = false;
         }
-        if (record_out.is_open() && (in.buttons != 0 || in.pen_down)) {
+        if (record_out.is_open() && (in.buttons != 0 || in.pen_down || in.move_active || in.aim_active)) {
             record_out << frame << ' ' << static_cast<unsigned>(in.buttons) << ' ' << (in.pen_down ? in.pen_x : -1)
-                       << ' ' << (in.pen_down ? in.pen_y : -1) << std::endl;
+                       << ' ' << (in.pen_down ? in.pen_y : -1);
+            if (in.move_active || in.aim_active) {
+                const auto milli = [](bool active, float v) { return active ? static_cast<int>(std::lround(v * 1000.0f)) : 0; };
+                record_out << ' ' << milli(in.move_active, in.move_x) << ' ' << milli(in.move_active, in.move_y)
+                           << ' ' << milli(in.aim_active, in.aim_x) << ' ' << milli(in.aim_active, in.aim_y);
+            }
+            record_out << std::endl;
         }
         const auto frame_start = opt.debug_tool ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         // Between frames, on the machine thread: follow the scale the frontend (hotkey/config)
@@ -1543,6 +1575,7 @@ int main(int argc, char** argv) {
             const int wanted = frontend ? frontend->requested_gpu3d_scale() : opt.gpu3d_scale;
             if (wanted != machine.gpu3d().output_scale()) machine.gpu3d().set_output_scale(wanted);
         }
+        galaxies::set_analog_input(in);
         session.step(in);
         if (frontend && !chip_hint_shown) {
             if (const dsr::GameCard* card = machine.game_card(); card && card->chip_mismatch_suspected()) {

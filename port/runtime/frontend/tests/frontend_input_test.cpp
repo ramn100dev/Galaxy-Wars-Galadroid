@@ -4,11 +4,13 @@
 #include "dsr/frontend.h"
 #include <SDL.h>
 #include <cassert>
+#include <cmath>
 #include <chrono>
 #include <filesystem>
 #include <cstdio>
 #include <fstream>
 #include <string>
+#include <vector>
 
 int main() {
     const auto directory = std::filesystem::temp_directory_path() / ("dq9-input-test-" +
@@ -22,7 +24,7 @@ int main() {
 #endif
     std::filesystem::create_directories(directory / "dq9-remastered");
     std::ofstream(directory / "dq9-remastered/frontend.conf") <<
-        "debug_tool=1\nframe_time_overlay=1\n";
+        "debug_tool=1\nframe_time_overlay=1\ntouch_sticks=1\n";
     SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
     SDL_setenv("SDL_AUDIODRIVER", "dummy", 1);
     auto frontend = dsr::create_sdl_frontend();
@@ -117,7 +119,74 @@ int main() {
     }
     SDL_JoystickClose(joystick);
     SDL_JoystickDetachVirtual(device);
+
+    // Twin-stick: left stick moves at its exact angle (and still nudges the D-pad for
+    // menus), right stick aims; both release inside the radial dead zone.
+    {
+        const int pad = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, 4, 0, 0);
+        assert(pad >= 0);
+        char pad_guid[64]{};
+        SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(pad), pad_guid, sizeof(pad_guid));
+        const std::string sticks = std::string(pad_guid) +
+            ",DQ9 Stick Test,leftx:a0,lefty:a1,rightx:a2,righty:a3,";
+        assert(SDL_GameControllerAddMapping(sticks.c_str()) >= 0);
+        SDL_Joystick* stick = SDL_JoystickOpen(pad);
+        assert(stick);
+        frontend->poll(state);
+        const auto near = [](float a, float b) { return std::fabs(a - b) < 2e-3f; };
+        assert(SDL_JoystickSetVirtualAxis(stick, 0, 28377) == 0);    // 30 degrees up-right
+        assert(SDL_JoystickSetVirtualAxis(stick, 1, -16384) == 0);
+        assert(SDL_JoystickSetVirtualAxis(stick, 2, -32767) == 0);   // aim left
+        frontend->poll(state);
+        assert(state.move_active && state.aim_active);
+        assert(near(std::atan2(-state.move_y, state.move_x), std::atan2(16384.0f, 28377.0f)));
+        assert(near(std::hypot(state.move_x, state.move_y), 1.0f)); // full DS speed by default
+        assert(near(state.aim_x, -1.0f) && near(state.aim_y, 0.0f));
+        assert((state.buttons & (dsr::kBtnRight | dsr::kBtnUp)) == (dsr::kBtnRight | dsr::kBtnUp));
+        for (int axis = 0; axis < 4; ++axis) assert(SDL_JoystickSetVirtualAxis(stick, axis, 3000) == 0);
+        frontend->poll(state);
+        assert(!state.move_active && !state.aim_active && state.buttons == 0);
+        for (int axis = 0; axis < 4; ++axis) assert(SDL_JoystickSetVirtualAxis(stick, axis, 0) == 0);
+        SDL_JoystickClose(stick);
+        SDL_JoystickDetachVirtual(pad);
+        frontend->poll(state);
+    }
 #endif
+
+    // On-screen sticks (touch_sticks=1): a thumb on the left half moves, one on the
+    // right half aims, each relative to where it landed; no stylus press leaks through.
+    {
+        const auto finger = [&](Uint32 type, SDL_FingerID id, float x, float y) {
+            SDL_Event event{};
+            event.type = type;
+            event.tfinger.touchId = 1;
+            event.tfinger.fingerId = id;
+            event.tfinger.x = x;
+            event.tfinger.y = y;
+            assert(SDL_PushEvent(&event) == 1);
+        };
+        finger(SDL_FINGERDOWN, 1, 0.25f, 0.5f);
+        finger(SDL_FINGERDOWN, 2, 0.75f, 0.5f);
+        frontend->poll(state);
+        assert(!state.move_active && !state.aim_active && !state.pen_down);
+        finger(SDL_FINGERMOTION, 1, 0.25f, 0.4f);                      // up, past the ring
+        finger(SDL_FINGERMOTION, 2, 0.80f, 0.5f);                      // right, half the ring
+        frontend->poll(state);
+        assert(state.move_active && std::fabs(state.move_x) < 1e-3f && state.move_y < -0.99f);
+        assert((state.buttons & dsr::kBtnUp) != 0);
+        // 154 px of a 307 px ring = 0.5, minus the 15% dead zone -> ~0.41, angle exact
+        assert(state.aim_active && state.aim_x > 0.35f && state.aim_x < 0.45f && std::fabs(state.aim_y) < 1e-3f);
+        assert(!state.pen_down);
+        {
+            // Drawing the held sticks over a frame must work on any SDL renderer.
+            std::vector<std::uint32_t> blank(256 * 192, 0);
+            frontend->present(blank.data(), blank.data());
+        }
+        finger(SDL_FINGERUP, 1, 0.25f, 0.4f);
+        finger(SDL_FINGERUP, 2, 0.80f, 0.5f);
+        frontend->poll(state);
+        assert(!state.move_active && !state.aim_active && state.buttons == 0);
+    }
     frontend.reset();
     std::filesystem::remove_all(directory);
 }

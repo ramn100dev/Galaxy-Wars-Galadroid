@@ -1,0 +1,29 @@
+#pragma once
+
+// Twin-stick (360 degree) controls for Geometry Wars: Galaxies (DS, Europe).
+//
+// The game already steers the ship and its gun with two fixed-point direction
+// vectors that its per-tick input routine rebuilds from the D-pad (8 directions),
+// the face buttons (8 directions) or the stylus (any angle). The hook lets that
+// routine run unchanged and then, only while an analog stick is outside its dead
+// zone, overwrites the vector with the stick's exact direction. Menus, saves and
+// every control option of the game keep working as on the DS.
+
+#include <dsr/frontend.h>
+
+namespace dsr {
+class Machine;
+}
+
+namespace galaxies {
+
+enum class InstallResult { Installed, NotThisGame };
+
+// Call once after the machine is built and before the first frame.
+InstallResult install_controls(dsr::Machine& machine);
+
+// Call before every frame with the input that frame will use. The move vector's
+// length (0..1] scales the thrust; a unit vector is the DS full speed.
+void set_analog_input(const dsr::InputState& input);
+
+} // namespace galaxies
