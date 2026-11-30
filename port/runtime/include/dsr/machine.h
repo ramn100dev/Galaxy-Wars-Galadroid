@@ -37,6 +37,8 @@ struct MachineConfig {
     GuestAbiConfig guest_abi{};
     // DQ9 EU camera projection; installation fails closed on unknown guest code.
     bool widescreen_camera = false;
+    // See GameCard::set_dma_word_retrigger (NitroSDK one-word repeating card DMA).
+    bool card_dma_word_retrigger = true;
 };
 struct CpuDebugSnapshot {
     std::array<std::uint32_t, 16> registers{};
@@ -84,8 +86,11 @@ public:
 
     // Replace one generated function after confirming that the requested
     // guest hash matches its FnEntry. All generated direct calls use this slot.
+    // When `previous` is given it receives the body that was installed, so a
+    // replacement can wrap (call) the original instead of reimplementing it.
     bool replace_function(CpuId id, std::int32_t module, std::uint32_t addr,
-                         std::uint64_t expected_hash, GuestFn replacement);
+                         std::uint64_t expected_hash, GuestFn replacement,
+                         GuestFn* previous = nullptr);
 
     Gpu2D& gpu2d();
 

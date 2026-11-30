@@ -61,6 +61,13 @@ public:
     // units in this callback, bounded by one programmed DMA completion.
     std::function<void()> on_data_ready;
 
+    // Word re-trigger (on by default in this fork): when the callback consumed card
+    // data and the block has more, READY is raised again at once, as real hardware
+    // does for every new word. NitroSDK titles read blocks with a one-word repeating
+    // DMA (Geometry Wars: Galaxies stalls on a black screen without this). Off keeps
+    // the single-callback model above (DQ9: one DMA burst, then CPU polling).
+    void set_dma_word_retrigger(bool enabled);
+
     // Direct ROM access for the boot loader (header, ARM9/ARM7 binaries,
     // overlays) and the card chip ID.
     void read_rom(std::uint32_t offset, void* dst, std::uint32_t size) const;

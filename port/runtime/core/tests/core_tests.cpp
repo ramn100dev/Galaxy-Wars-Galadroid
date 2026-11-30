@@ -1238,7 +1238,42 @@ void test_dma_latches_and_timing() {
         config.rom_path = rom_path;
         config.save_path = save_path;
         config.direct_boot = false;
+        // This block pins the single-callback model (one DMA burst, then polling).
+        config.card_dma_word_retrigger = false;
         Machine machine(config);
+
+        {
+            // Word re-trigger (default): a one-word repeating card DMA, as NitroSDK
+            // programs it, receives every word of the block and then the card IRQ.
+            MachineConfig nitro = config;
+            nitro.card_dma_word_retrigger = true;
+            Machine sdk(nitro);
+            constexpr std::uint32_t dst = 0x02003000;
+            sdk.write32(CpuId::Arm9, 0x04000204, 1u << 11);       // slot-1 to ARM7
+            sdk.write16(CpuId::Arm7, 0x040001a0, 0xc000);         // ROM transfer IRQ
+            sdk.write32(CpuId::Arm7, 0x040000c8, 0x04100010);
+            sdk.write32(CpuId::Arm7, 0x040000cc, dst);
+            // enable, card timing, 32-bit, repeat, fixed source, incrementing destination
+            sdk.write32(CpuId::Arm7, 0x040000d0, (0xa700u << 16) | 1u);
+            const std::array<std::uint8_t, 8> read = {0xb7, 0, 0, 0x80, 0, 0, 0, 0};
+            for (std::size_t i = 0; i < read.size(); ++i) sdk.write8(CpuId::Arm7, 0x040001a8u + i, read[i]);
+            sdk.write32(CpuId::Arm7, 0x040001a4, 0x81000000u);   // 512-byte block
+            sdk.run_ticks(2000);
+            bool all = true;
+            for (unsigned word = 0; word < 128; ++word) {
+                const std::size_t offset = 0x8000u + word * 4u;
+                const std::uint32_t expected = static_cast<std::uint32_t>(rom[offset]) |
+                    (static_cast<std::uint32_t>(rom[offset + 1]) << 8) |
+                    (static_cast<std::uint32_t>(rom[offset + 2]) << 16) |
+                    (static_cast<std::uint32_t>(rom[offset + 3]) << 24);
+                all = all && sdk.read32(CpuId::Arm7, dst + word * 4u) == expected;
+            }
+            check(all, "word re-trigger: a one-word repeating card DMA copies the whole block");
+            check((sdk.read32(CpuId::Arm7, 0x040001a4) & 0x80800000u) == 0,
+                  "word re-trigger: the drained block clears READY and BUSY");
+            check((sdk.read32(CpuId::Arm7, 0x04000214) & (1u << 19)) != 0,
+                  "word re-trigger: the card IRQ follows the last word");
+        }
 
         constexpr std::uint32_t card_data = 0x04100010;
         constexpr std::uint32_t arm7_dst = 0x02001000;

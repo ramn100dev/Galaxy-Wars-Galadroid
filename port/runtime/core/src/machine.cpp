@@ -113,6 +113,7 @@ Machine::Impl::Impl(const MachineConfig& cfg) : config(cfg), spi(cfg.firmware) {
             save.replace_extension(".sav");
         }
         card = std::make_unique<GameCard>(cfg.rom_path, save, cfg.guest_abi.backup_type);
+        card->set_dma_word_retrigger(cfg.card_dma_word_retrigger);
     }
 
     for (unsigned i = 0; i < 2; ++i) {
@@ -374,7 +375,8 @@ void Machine::raise_irq(CpuId id, unsigned irq) { impl_->set_irq(static_cast<uns
 bool Machine::irq_deliverable(CpuId id) const { return impl_->can_deliver_irq(static_cast<unsigned>(id)); }
 
 bool Machine::replace_function(CpuId id, std::int32_t module, std::uint32_t addr,
-                               std::uint64_t expected_hash, GuestFn replacement) {
+                               std::uint64_t expected_hash, GuestFn replacement,
+                               GuestFn* previous) {
     if (!replacement) return false;
     const FnTable& table = id == CpuId::Arm9 ? impl_->config.arm9_table : impl_->config.arm7_table;
     for (std::size_t i = 0; i < table.count; ++i) {
@@ -384,6 +386,7 @@ bool Machine::replace_function(CpuId id, std::int32_t module, std::uint32_t addr
         // built from; guest memory may not hold that code yet (autoloads,
         // overlays), so it is not consulted here.
         if (entry.hash != expected_hash || !entry.slot) return false;
+        if (previous) *previous = *entry.slot;
         *entry.slot = replacement;
         return true;
     }

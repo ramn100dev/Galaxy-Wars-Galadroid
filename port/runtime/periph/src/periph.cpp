@@ -555,6 +555,12 @@ struct GameCard::Impl {
             transfer_data_ready_ = true;
             rom_control_ |= kRomDataReady;
             if (on_data_ready) on_data_ready();
+            if (!dma_word_retrigger_) {
+                if (transfer_data_ready_) return;
+                continue;
+            }
+            // Word re-trigger: the callback's DMA took data and more remains, so the
+            // next word is ready again; a DMA that took nothing leaves it to polling.
             if (!transfer_active_ || transfer_pos_ >= transfer_size_) continue;
             if (transfer_pos_ == pos_before) return;
             transfer_data_ready_ = false;
@@ -1290,6 +1296,7 @@ struct GameCard::Impl {
     std::array<std::uint8_t, 8> card_command_{};
     bool transfer_active_ = false;
     bool transfer_data_ready_ = false;
+    bool dma_word_retrigger_ = true;
     std::int64_t transfer_ticks_ = 0;
     std::size_t transfer_pos_ = 0;
     std::size_t transfer_size_ = 0;
@@ -1451,6 +1458,8 @@ void GameCard::io_write(std::uint32_t addr, std::uint32_t value, int width) {
 }
 
 void GameCard::run(std::int64_t ticks) { impl_->advance_card(ticks); }
+
+void GameCard::set_dma_word_retrigger(bool enabled) { impl_->dma_word_retrigger_ = enabled; }
 
 void GameCard::read_rom(std::uint32_t offset, void* dst, std::uint32_t size) const {
     impl_->raw_rom_read(offset, static_cast<std::uint8_t*>(dst), size);
