@@ -175,7 +175,6 @@ struct WifiState {
     std::uint16_t rf_data1 = 0;
     std::uint16_t rf_data2 = 0;
     std::uint16_t rf_control = 0;
-    std::uint16_t irq_status = 0;
 
     void reset_rf() {
         // RF9008 power-on values: https://problemkaputt.de/gbatek-ds-wifi-rf9008-registers.htm

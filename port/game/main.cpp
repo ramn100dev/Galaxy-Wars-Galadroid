@@ -393,87 +393,6 @@ struct GuestRegion {
     std::uint32_t size;
 };
 
-void stub_file_validator(dsr::Cpu* cpu) {
-    const std::uint32_t buf = cpu->r[0];
-    const std::uint32_t out = cpu->r[1];
-    if (buf >= 0x02000000u && buf < 0x02400000u) {
-        cpu->m->write32(dsr::CpuId::Arm9, buf, 0x46494e46u);      // "FINF"
-        cpu->m->write32(dsr::CpuId::Arm9, buf + 4, 0x01000101u);  // version + length
-    }
-    if (out >= 0x02000000u && out < 0x02400000u)
-        cpu->m->write32(dsr::CpuId::Arm9, out, buf + 8u);
-    cpu->r[0] = 1;
-    std::fprintf(stderr, "dq9: file-validator stub buf=%08x out=%08x\n", buf, out);
-}
-
-void stub_spin_log(dsr::Cpu* cpu) {
-    static int hits = 0;
-    if (hits < 8) {
-        ++hits;
-        std::fprintf(stderr, "dq9: spin hit pc=%08x lr=%08x r5=%08x r6=%08x\n",
-                     cpu->r[15], cpu->r[14], cpu->r[5], cpu->r[6]);
-        const std::uint32_t a = cpu->r[5];
-        if (a >= 0x02000000u && a < 0x02400000u) {
-            std::fprintf(stderr, "  [%08x]:", a);
-            for (unsigned i = 0; i < 8; ++i)
-                std::fprintf(stderr, " %08x",
-                             cpu->m->read32(dsr::CpuId::Arm9, (a + i * 4) & ~3u));
-            std::fprintf(stderr, "\n");
-        }
-    }
-}
-
-void stub_noop(dsr::Cpu* cpu) {
-    (void)cpu;
-    static bool logged = false;
-    if (!logged) {
-        logged = true;
-        std::fprintf(stderr, "dq9: skip-WFC stub hit pc=%08x lr=%08x\n",
-                     cpu->r[15], cpu->r[14]);
-    }
-}
-
-void stub_pxi_sync(dsr::Cpu* cpu) {
-    static bool logged = false;
-    if (!logged) {
-        logged = true;
-        std::fprintf(stderr, "dq9: PXI sync stub hit pc=%08x lr=%08x\n",
-                     cpu->r[15], cpu->r[14]);
-    }
-    cpu->m->write16(cpu->id, 0x021b26c4u, 1);
-}
-
-void stub_guest_return_zero(dsr::Cpu* cpu) {
-    static bool logged = false;
-    if (!logged) {
-        logged = true;
-        std::fprintf(stderr, "dq9: DWC stub hit pc=%08x lr=%08x r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x r6=%08x r7=%08x\n",
-                     cpu->r[15], cpu->r[14], cpu->r[0], cpu->r[1], cpu->r[2],
-                     cpu->r[3], cpu->r[4], cpu->r[5], cpu->r[6], cpu->r[7]);
-    }
-    const std::uint32_t buf = cpu->r[6];
-    if (buf >= 0x02000000u && buf < 0x02400000u) {
-        cpu->m->write32(dsr::CpuId::Arm9, buf, 0x46494e46u);      // "FINF"
-        cpu->m->write32(dsr::CpuId::Arm9, buf + 4, 0x01000101u);  // version + length
-    }
-    cpu->r[0] = 1;
-}
-
-// Writes one CPU-visible guest region as little-endian bytes.
-void dump_guest_region(const std::filesystem::path& path, dsr::Machine& machine,
-                       dsr::CpuId cpu, std::uint32_t address, std::uint32_t size) {
-    std::ofstream out(path, std::ios::binary);
-    std::vector<std::uint8_t> bytes(size);
-    for (std::uint32_t i = 0; i < size; i += 4) {
-        const std::uint32_t w = machine.read32(cpu, address + i);
-        bytes[i] = static_cast<std::uint8_t>(w);
-        bytes[i + 1] = static_cast<std::uint8_t>(w >> 8);
-        bytes[i + 2] = static_cast<std::uint8_t>(w >> 16);
-        bytes[i + 3] = static_cast<std::uint8_t>(w >> 24);
-    }
-    out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-}
-
 // Writes the concatenation of ARM9-visible guest regions as little-endian bytes.
 void dump_guest_regions(const std::filesystem::path& path, dsr::Machine& machine,
                         std::initializer_list<GuestRegion> regions) {
@@ -764,38 +683,6 @@ int main(int argc, char** argv) {
     }
     dsr::Session session(mc);
     dsr::Machine& machine = session.machine();
-    if (std::getenv("DSR_STUB_DWC")) {
-        if (!machine.replace_function(dsr::CpuId::Arm9, -1, 0x0207a25cu,
-                                      0x23b96d08babb92f9ull, &stub_guest_return_zero))
-            std::fprintf(stderr, "dq9: DWC stub 0207a25c replacement failed\n");
-        if (!machine.replace_function(dsr::CpuId::Arm9, -1, 0x0207a378u,
-                                      0x0fd427433afc109aull, &stub_guest_return_zero))
-            std::fprintf(stderr, "dq9: DWC stub 0207a378 replacement failed\n");
-    }
-    if (std::getenv("DSR_STUB_FILEVAL")) {
-        if (!machine.replace_function(dsr::CpuId::Arm9, -1, 0x0208955cu,
-                                      0xb2621edfe4cbbed6ull, &stub_file_validator))
-            std::fprintf(stderr, "dq9: file-validator stub replacement failed\n");
-    }
-    if (std::getenv("DSR_STUB_SPIN")) {
-        if (!machine.replace_function(dsr::CpuId::Arm9, -1, 0x02083920u,
-                                      0x635ce00c88da0613ull, &stub_spin_log))
-            std::fprintf(stderr, "dq9: spin stub replacement failed\n");
-    }
-    if (std::getenv("DSR_SKIP_WFC")) {
-        if (!machine.replace_function(dsr::CpuId::Arm9, -1, 0x0208544cu,
-                                      0x35d6b49f62eacff9ull, &stub_noop))
-            std::fprintf(stderr, "dq9: skip-WFC replacement failed\n");
-    }
-    if (std::getenv("DSR_STUB_PXI_SYNC")) {
-        if (!machine.replace_function(dsr::CpuId::Arm9, -1, 0x02083760u,
-                                      0x38a677d31d8bd265ull, &stub_pxi_sync))
-            std::fprintf(stderr, "dq9: PXI sync stub replacement failed\n");
-    }
-    if (std::getenv("DSR_FAKE_TAG8")) {
-        machine.write16(dsr::CpuId::Arm9, 0x021b2a6cu, 0x0100u);
-        std::fprintf(stderr, "dq9: fake tag8 pending bit set\n");
-    }
     if (auto* card = machine.game_card()) {
         card->set_save_backup_limit(opt.save_backups);
         if (opt.restore_save) {
@@ -1656,76 +1543,6 @@ int main(int argc, char** argv) {
             const int wanted = frontend ? frontend->requested_gpu3d_scale() : opt.gpu3d_scale;
             if (wanted != machine.gpu3d().output_scale()) machine.gpu3d().set_output_scale(wanted);
         }
-        if (const char* spec = getenv("DSR_INPUT")) {
-            static bool parsed = false;
-            struct Ev { unsigned btn; unsigned long long start, end; };
-            static std::vector<Ev> evs;
-            if (!parsed) {
-                parsed = true;
-                std::string s(spec);
-                size_t pos = 0;
-                while (pos < s.size()) {
-                    size_t comma = s.find(',', pos);
-                    std::string tok = s.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
-                    pos = (comma == std::string::npos) ? s.size() : comma + 1;
-                    if (tok.empty()) continue;
-                    size_t c1 = tok.find(':');
-                    size_t c2 = (c1 == std::string::npos) ? std::string::npos : tok.find(':', c1 + 1);
-                    if (c1 == std::string::npos || c2 == std::string::npos) continue;
-                    std::string name = tok.substr(0, c1);
-                    unsigned long long a = strtoull(tok.substr(c1 + 1, c2 - c1 - 1).c_str(), nullptr, 0);
-                    unsigned long long b = strtoull(tok.substr(c2 + 1).c_str(), nullptr, 0);
-                    unsigned btn = 0;
-                    if (name == "A") btn = dsr::kBtnA; else if (name == "B") btn = dsr::kBtnB;
-                    else if (name == "X") btn = dsr::kBtnX; else if (name == "Y") btn = dsr::kBtnY;
-                    else if (name == "L") btn = dsr::kBtnL; else if (name == "R") btn = dsr::kBtnR;
-                    else if (name == "START") btn = dsr::kBtnStart; else if (name == "SELECT") btn = dsr::kBtnSelect;
-                    else if (name == "UP") btn = dsr::kBtnUp; else if (name == "DOWN") btn = dsr::kBtnDown;
-                    else if (name == "LEFT") btn = dsr::kBtnLeft; else if (name == "RIGHT") btn = dsr::kBtnRight;
-                    else continue;
-                    evs.push_back({btn, a, b});
-                }
-            }
-            for (const auto& e : evs)
-                if (static_cast<unsigned long long>(frame) >= e.start && static_cast<unsigned long long>(frame) < e.end)
-                    in.buttons |= e.btn;
-        }
-        if (const char* pspec = getenv("DSR_PEN")) {
-            static bool pparsed = false;
-            struct PEv { int x, y; unsigned long long start, end; };
-            static std::vector<PEv> pevs;
-            if (!pparsed) {
-                pparsed = true;
-                std::string s(pspec);
-                size_t pos = 0;
-                while (pos < s.size()) {
-                    size_t comma = s.find(',', pos);
-                    std::string tok = s.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
-                    pos = (comma == std::string::npos) ? s.size() : comma + 1;
-                    if (tok.empty()) continue;
-                    int x = 0, y = 0;
-                    unsigned long long a = 0, b = 0;
-                    if (std::sscanf(tok.c_str(), "%d:%d:%llu:%llu", &x, &y, &a, &b) == 4)
-                        pevs.push_back({x, y, a, b});
-                }
-            }
-            for (const auto& e : pevs)
-                if (static_cast<unsigned long long>(frame) >= e.start &&
-                    static_cast<unsigned long long>(frame) < e.end) {
-                    in.pen_down = true; in.pen_x = e.x; in.pen_y = e.y;
-                }
-        }
-        if (opt.headless && frame >= 1300 && frame < 1310) in.buttons |= dsr::kBtnA;
-        if (opt.headless && frame >= 2000 && frame < 2006) in.buttons |= dsr::kBtnA;
-        if (opt.headless && frame >= 2100 && frame < 2106) in.buttons |= dsr::kBtnX;
-        if (opt.headless && frame >= 2300 && frame < 2306) in.buttons |= dsr::kBtnA;
-        if (opt.headless && frame >= 2500 && frame < 2506) in.buttons |= dsr::kBtnA;
-        if (opt.headless && frame >= 2800 && frame < 2806) in.buttons |= dsr::kBtnA;
-        if (opt.headless && frame >= 2900 && frame < 2906) in.buttons |= dsr::kBtnRight;
-        if (opt.headless && frame >= 3000 && frame < 3006) in.buttons |= dsr::kBtnA;
-        if (getenv("DSR_DISABLE_A_LOOP") == nullptr)
-            for (int f = 7000; f <= 15000; f += 1000)
-                if (opt.headless && frame >= f && frame < f + 6) in.buttons |= dsr::kBtnA;
         session.step(in);
         if (frontend && !chip_hint_shown) {
             if (const dsr::GameCard* card = machine.game_card(); card && card->chip_mismatch_suspected()) {
@@ -1828,97 +1645,10 @@ int main(int argc, char** argv) {
         }
         if (opt.dump_frames.count(frame)) {
             char name[64];
-            if (std::getenv("DSR_DUMP_CPU")) {
-                const auto a9 = machine.debug_cpu_snapshot(dsr::CpuId::Arm9);
-                const auto a7 = machine.debug_cpu_snapshot(dsr::CpuId::Arm7);
-                std::fprintf(stderr,
-                             "[cpu] frame=%" PRId64 " ARM9 pc=%08x entry=%08x cpsr=%08x r0=%08x r1=%08x "
-                             "ARM7 pc=%08x entry=%08x cpsr=%08x r0=%08x r1=%08x\n",
-                             frame, a9.current_pc, a9.entry_pc, a9.cpsr_control, a9.registers[0],
-                             a9.registers[1], a7.current_pc, a7.entry_pc, a7.cpsr_control,
-                             a7.registers[0], a7.registers[1]);
-                std::fprintf(stderr, "[status] %s\n", machine.debug_status().c_str());
-            }
             std::snprintf(name, sizeof name, "frame_%04" PRId64 "_top.ppm", frame);
             write_ppm(opt.dump_dir / name, machine.gpu2d().screen_top());
             std::snprintf(name, sizeof name, "frame_%04" PRId64 "_bottom.ppm", frame);
             write_ppm(opt.dump_dir / name, machine.gpu2d().screen_bottom());
-            if (std::getenv("DSR_DUMP_3D")) {
-                std::vector<std::uint32_t> layer3d(256 * 192, 0u);
-                for (int yy = 0; yy < 192; ++yy) {
-                    const std::uint32_t* l = machine.gpu3d().line(yy);
-                    if (!l) continue;
-                    for (int x = 0; x < 256; ++x) {
-                        const std::uint32_t v = l[x];
-                        const std::uint32_t r = ((v) & 0x3Fu) << 2;
-                        const std::uint32_t g = ((v >> 6) & 0x3Fu) << 2;
-                        const std::uint32_t b = ((v >> 12) & 0x3Fu) << 2;
-                        layer3d[yy * 256 + x] = (r << 16) | (g << 8) | b;
-                    }
-                }
-                std::snprintf(name, sizeof name, "frame_%04" PRId64 "_3d.ppm", frame);
-                write_ppm(opt.dump_dir / name, layer3d.data());
-                const auto gv = machine.gpu3d().geometry_view();
-                const auto dov = machine.gpu3d().draw_order_view();
-                std::fprintf(stderr,
-                             "[3d] frame=%" PRId64 " vertices=%zu polygons=%zu opaque=%zu translucent=%zu overflow=%d/%d\n",
-                             frame, gv.vertex_count, gv.polygon_count, dov.opaque_count,
-                             dov.translucent_count, static_cast<int>(gv.vertex_overflow),
-                             static_cast<int>(gv.polygon_overflow));
-                if (gv.polygons != nullptr) {
-                    unsigned fmt_count[8] = {0};
-                    unsigned pal_used = 0;
-                    for (std::size_t i = 0; i < gv.polygon_count; ++i) {
-                        const auto& p = gv.polygons[i];
-                        fmt_count[(p.texture >> 26U) & 7U]++;
-                        if (p.palette != 0xFFFFFFFFu && p.palette != 0u) pal_used++;
-                    }
-                    std::fprintf(stderr, "[3d]   formats:");
-                    for (unsigned f = 0; f < 8; ++f)
-                        if (fmt_count[f]) std::fprintf(stderr, " f%u=%u", f, fmt_count[f]);
-                    std::fprintf(stderr, " pal_used=%u\n", pal_used);
-                    const auto tv = machine.gpu3d().texture_view(machine.gpu2d());
-                    for (int s = 0; s < 4; ++s)
-                        if (tv.textures[s].mapped)
-                            std::fprintf(stderr, "[3d]   texslot%d bank=%u off=%06x bytes=%zu\n", s,
-                                         tv.textures[s].physical_bank, tv.textures[s].bank_offset,
-                                         tv.textures[s].byte_count);
-                    for (std::size_t i = 0; i < gv.polygon_count; ++i) {
-                        const auto& p = gv.polygons[i];
-                        const unsigned fmt = (p.texture >> 26U) & 7U;
-                        if (fmt == 0U) continue;
-                        float minx = 1e9F, miny = 1e9F, maxx = -1e9F, maxy = -1e9F;
-                        for (unsigned k = 0; k < p.count; ++k) {
-                            const auto& vtx = gv.vertices[p.index[k]];
-                            const float w = vtx.clip[3];
-                            if (w == 0.0F) continue;
-                            const float nx = vtx.clip[0] / w, ny = vtx.clip[1] / w;
-                            const float sx = (nx * 0.5F + 0.5F) * 256.0F;
-                            const float sy = (1.0F - (ny * 0.5F + 0.5F)) * 192.0F;
-                            if (sx < minx) minx = sx; if (sx > maxx) maxx = sx;
-                            if (sy < miny) miny = sy; if (sy > maxy) maxy = sy;
-                        }
-                        std::fprintf(stderr,
-                            "[3d]   poly%zu f%u tex=%08x pal=%08x v=%u bbox=(%.0f,%.0f)-(%.0f,%.0f)\n",
-                            i, fmt, p.texture, p.palette, p.count, minx, miny, maxx, maxy);
-                    }
-                }
-            }
-            if (std::getenv("DSR_DUMP_VRAM")) {
-                const auto fv = machine.gpu2d().frame_view();
-                for (int b = 0; b < 9; ++b) {
-                    if (fv.banks[b].bytes == nullptr || fv.banks[b].byte_count == 0) continue;
-                    std::snprintf(name, sizeof name, "frame_%04" PRId64 "_vram%c.bin", frame, 'a' + b);
-                    std::FILE* vf = std::fopen((opt.dump_dir / name).c_str(), "wb");
-                    if (vf) { std::fwrite(fv.banks[b].bytes, 1, fv.banks[b].byte_count, vf); std::fclose(vf); }
-                }
-                std::snprintf(name, sizeof name, "frame_%04" PRId64 "_vramcnt.txt", frame);
-                std::FILE* vt = std::fopen((opt.dump_dir / name).c_str(), "w");
-                if (vt) {
-                    for (std::size_t i = 0; i < fv.vramcnt_count; ++i) std::fprintf(vt, "%c=%02x\n", 'A' + static_cast<int>(i), fv.vramcnt[i]);
-                    std::fclose(vt);
-                }
-            }
             if (opt.gpu3d_scale > 1) {
                 // Hi-res dumps: the screen the 3D engine drives comes from the composed overlay, the other is a
                 // nearest-neighbour upscale of the native frame. Both files are always written so callers
@@ -1966,9 +1696,7 @@ int main(int argc, char** argv) {
                     {0x04000000, 0x0400006c}, // engine A display registers
                     {0x04000100, 0x0400010c}, // timers 0-3
                     {0x04000130, 0x04000136}, // key and touch input
-                    {0x04000180, 0x0400018c}, // PXI sync/control/send
                     {0x04000208, 0x04000214}, // IME, IE, IF
-                    {0x04100000, 0x0410000c}, // PXI receive FIFO
                     {0x04000240, 0x04000248}, // VRAMCNT, WRAMCNT
                     {0x04000304, 0x04000304}, // POWCNT1
                     {0x04000350, 0x04000350}, // CLEAR_COLOR
@@ -1976,17 +1704,7 @@ int main(int argc, char** argv) {
                     {0x04000600, 0x04000600}, // GXSTAT
                     {0x04000620, 0x040006a0}, // 3D matrix result registers
                     {0x04001000, 0x0400106c}, // engine B display registers
-                    {0x040001a0, 0x040001b0}, // card control/command
-                    {0x04100010, 0x04100010}, // card data
-                    {0x040000b0, 0x040000e0}, // DMA0-3
-                    {0x04000204, 0x04000204}, // EXMEMCNT
                 };
-                {
-                    const dsr::CpuDebugSnapshot snap = machine.debug_cpu_snapshot(dsr::CpuId::Arm9);
-                    std::fprintf(regs, "arm9_pc %08x cpsr %08x\n", snap.current_pc, snap.cpsr_control);
-                    for (int i = 0; i < 16; ++i)
-                        std::fprintf(regs, "arm9_r%d %08x\n", i, snap.registers[i]);
-                }
                 for (const Window& window : kWindows) {
                     for (std::uint32_t reg = window.first; reg <= window.last; reg += 4) {
                         std::fprintf(regs, "%08x %08x\n", reg, machine.read32(dsr::CpuId::Arm9, reg));
@@ -1994,42 +1712,11 @@ int main(int argc, char** argv) {
                 }
                 std::fclose(regs);
             }
-            std::snprintf(name, sizeof name, "frame_%04" PRId64 "_arm7regs.txt", frame);
-#if defined(_WIN32)
-            std::FILE* arm7regs = _wfopen((opt.dump_dir / name).c_str(), L"w");
-#else
-            std::FILE* arm7regs = std::fopen((opt.dump_dir / name).c_str(), "w");
-#endif
-            if (arm7regs) {
-                static constexpr std::uint32_t kArm7Windows[][2] = {
-                    {0x04000100, 0x0400010c}, // timers 0-3
-                    {0x04000130, 0x04000136}, // key and touch input
-                    {0x04000180, 0x0400018c}, // PXI sync/control/send
-                    {0x040001c0, 0x040001c4}, // firmware SPI
-                    {0x04000208, 0x04000214}, // IME, IE, IF
-                    {0x04100000, 0x0410000c}, // PXI receive FIFO
-                };
-                for (const auto& window : kArm7Windows) {
-                    for (std::uint32_t reg = window[0]; reg <= window[1]; reg += 4)
-                        std::fprintf(arm7regs, "%08x %08x\n", reg,
-                                     machine.read32(dsr::CpuId::Arm7, reg));
-                }
-                std::fclose(arm7regs);
-            }
             if (opt.dump_ram) {
                 // Logical main RAM, same byte order as the oracle's frame_NNNN_mainram.bin
                 // (the oracle file additionally mirrors it up to 16 MiB).
                 std::snprintf(name, sizeof name, "frame_%04" PRId64 "_mainram.bin", frame);
                 dump_guest_regions(opt.dump_dir / name, machine, {{0x02000000u, 4u << 20}});
-                std::snprintf(name, sizeof name, "frame_%04" PRId64 "_arm7wram.bin", frame);
-                dump_guest_region(opt.dump_dir / name, machine, dsr::CpuId::Arm7,
-                                  0x03800000u, 0x10000u);
-                std::snprintf(name, sizeof name, "frame_%04" PRId64 "_arm7shared.bin", frame);
-                dump_guest_region(opt.dump_dir / name, machine, dsr::CpuId::Arm7,
-                                  0x027e0000u, 0x20000u);
-                std::snprintf(name, sizeof name, "frame_%04" PRId64 "_dtcm.bin", frame);
-                dump_guest_region(opt.dump_dir / name, machine, dsr::CpuId::Arm9,
-                                  0x027e0000u, 0x4000u);
                 // Palettes, OAM and the display-visible VRAM windows (main BG, sub BG,
                 // main OBJ, sub OBJ), concatenated in that order.
                 std::snprintf(name, sizeof name, "frame_%04" PRId64 "_video.bin", frame);

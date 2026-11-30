@@ -310,13 +310,8 @@ std::uint32_t Machine::Impl::io_read(CpuId id, std::uint32_t addr, int width) {
                 (static_cast<std::uint32_t>(wifi_register_read(wifi, base + 2)) << 16);
             return extract(value, addr, width);
         }
-        if ((offset & ~3u) == 0x0010u) {
-            const std::uint32_t value =
-                static_cast<std::uint32_t>(wifi.irq_status) | 0xffff0000u;
-            return extract(value, addr, width);
-        }
-        return 0;
     }
+
     if (off >= 0x1000) {
         static const bool log_wifi = std::getenv("DSR_LOG_WIFI") != nullptr;
         if (log_wifi && id == CpuId::Arm7)
@@ -346,10 +341,6 @@ std::uint32_t Machine::Impl::io_read(CpuId id, std::uint32_t addr, int width) {
     }
     case 0x0130:
         value = keyinput | (static_cast<std::uint32_t>(state.keycnt) << 16);
-        if (id == CpuId::Arm9 && std::getenv("DSR_LOG_KEY"))
-            std::fprintf(stderr, "[key] t=%llu pc=%08x %04x\n",
-                         static_cast<unsigned long long>(total_ticks / 560190u),
-                         cpus[ci].current_pc, keyinput);
         break;
     case 0x0134: {
         std::uint16_t ext = 0x007fu;
@@ -496,25 +487,6 @@ void Machine::Impl::io_write(CpuId id, std::uint32_t addr, std::uint32_t value, 
             }
             return;
         }
-        if ((offset & ~3u) == 0x0010u) {
-            wifi.irq_status &= static_cast<std::uint16_t>(~value);
-            return;
-        }
-        static const bool wifi_irq_hack = std::getenv("DSR_WIFI_IRQ") != nullptr;
-        if (wifi_irq_hack && offset == 0x0036u && (value & 0xffffu) != 0) {
-            static bool fired = false;
-            if (!fired) {
-                fired = true;
-                static const char* st = std::getenv("DSR_WIFI_STATUS");
-                wifi.irq_status = st ? static_cast<std::uint16_t>(std::strtoul(st, nullptr, 0))
-                                     : 0x0040u;
-                std::fprintf(stderr, "[wifi-irq] raising IRQ24 at t=%llu value=%x status=%x\n",
-                             static_cast<unsigned long long>(total_ticks / 560190u), value,
-                             wifi.irq_status);
-                set_irq(1, 24);
-            }
-        }
-        return;
     }
     if (off >= 0x1000) {
         static const bool log_wifi = std::getenv("DSR_LOG_WIFI") != nullptr;
@@ -640,7 +612,6 @@ void Machine::Impl::io_write(CpuId id, std::uint32_t addr, std::uint32_t value, 
         std::uint32_t cur = irq[ci].ie;
         cur = insert(cur, value, addr, width);
         irq[ci].ie = cur;
-        if (ci == 0 && std::getenv("DSR_FORCE_CARD_IRQ")) irq[ci].ie |= (1u << 19);
         if ((irq[ci].ie & irq[ci].flags) && cpus[ci].halted) cpus[ci].halted = false;
         if (can_deliver_irq(ci)) cpus[ci].force_irq_checkpoint();
         return;
