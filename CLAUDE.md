@@ -59,8 +59,18 @@ cd port && .venv/bin/python -m unittest discover -s tests -p 'test_*.py'   # her
 - `touch_sticks=1` (por defecto en Android): mitad izquierda de la pantalla = joystick de movimiento, mitad derecha = joystick de disparo, centrados donde apoyas el dedo. `touch_stick_size=16` (% del lado corto).
 - El guion de entrada (`--input-script`, `--record-input`) admite columnas analógicas opcionales: `frame máscara x y mov_x mov_y apunt_x apunt_y` (milésimas).
 
-## Siguiente paso: Android
-- `runtime/core/src/fiber_context.S` solo existe para x86-64: falta la versión AArch64 (guardar x19–x30, sp, d8–d15).
-- El SIMD gráfico tiene alternativa genérica; hay que comprobar que compila para ARM.
-- Generar el C++ en el PC (la herramienta `dsd` solo es x86-64) y compilarlo con el NDK. El frontend SDL2 funciona en Android; faltan los botones táctiles (A, B, Start) para los menús y un `layout` de pantalla superior a pantalla completa.
-- La carpeta de datos y el título siguen siendo los de DQ9 (`dq9-remastered`, `dq9.sav`): renombrarlos antes de empaquetar.
+- Botones táctiles (con `touch_sticks=1`): A/B/X/Y en rombo arriba a la derecha, BOMB (= L, la bomba en DS) debajo y START arriba a la izquierda (`touch_button_layout`). El botón Atrás de Android es B.
+
+## Android (APK arm64-v8a)
+```sh
+cd port && tools/android/build_apk.sh      # -> ../work/apk/GWGalaxies.apk (contiene la ROM: solo uso personal)
+```
+- Herramientas en `~/Android`: SDK (`sdk/`: NDK 30, build-tools 36.1, android-36), fuentes de SDL2 2.30.12 (`src/`) y `qemu/x/usr/bin/qemu-aarch64` (extraído del .deb, sin instalar).
+- Sin Gradle: SDL2 y el port se compilan con el NDK (`build/android/`); `javac`, `d8`, `aapt2`, `zipalign` y `apksigner` (clave de depuración en `build/android/debug.keystore`). Paquete `port.gwgalaxies`, minSdk 24, targetSdk 34.
+- `game/android_main.cpp`: `SDL_main` copia `galaxies.nds` y `abi.ini` de los assets al almacenamiento interno, fija `HOME`/`XDG_*`/`TMPDIR` y llama a `dq9_main`. El log va a `Android/data/port.gwgalaxies/files/galaxies-log.txt`.
+- En Android, por defecto: solo la pantalla superior, a pantalla completa y en horizontal. Al pasar a segundo plano se guarda la partida.
+- Cambio de contexto ARM64: `runtime/core/src/fiber_context_aarch64.S`.
+- **Verificar sin móvil:** los ejecutables de `build/android/arm64` son estáticos. `TMPDIR=… qemu-aarch64 build/android/arm64/runtime/core/dsr_core_tests` y `qemu-aarch64 build/android/arm64/game/galaxies_check ROM abi.ini guion.txt FOTOGRAMAS DIR LISTA` producen las mismas imágenes, bit a bit, que `build/game/game/galaxies_check` en x86.
+- Captura del aspecto en móvil: `SDL_VIDEODRIVER=dummy build/game/runtime/frontend/dsr_ui_screenshot_capture_test DIR [top.ppm]` → `DIR/touch/2400x1080.png`.
+- El emulador de Android no se puede usar con aceleración hasta que el usuario esté en el grupo `kvm` (`sudo usermod -aG kvm ramn`).
+- Pendiente: la carpeta de datos interna sigue llamándose `dq9-remastered` (no se ve desde fuera); el rendimiento real en el móvil está sin medir.

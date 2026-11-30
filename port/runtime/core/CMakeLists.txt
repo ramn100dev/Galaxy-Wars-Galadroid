@@ -15,7 +15,11 @@ add_library(dsr_core STATIC
 )
 if(NOT WIN32)
   enable_language(ASM)
-  target_sources(dsr_core PRIVATE src/fiber_context.S)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    target_sources(dsr_core PRIVATE src/fiber_context_aarch64.S)
+  else()
+    target_sources(dsr_core PRIVATE src/fiber_context.S)
+  endif()
 endif()
 target_link_libraries(dsr_core PUBLIC
   dsr_headers

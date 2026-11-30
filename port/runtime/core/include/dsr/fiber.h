@@ -8,8 +8,8 @@
 #include <cfenv>
 #endif
 
-#if !defined(_WIN32) && !(defined(__linux__) && defined(__x86_64__))
-#error "dsr::Fiber supports Windows or x86-64 Linux only"
+#if !defined(_WIN32) && !(defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__)))
+#error "dsr::Fiber supports Windows, or Linux/Android on x86-64 or AArch64"
 #endif
 
 namespace dsr {
@@ -47,6 +47,15 @@ private:
 #if defined(_WIN32)
     static void __stdcall entry_trampoline(void* parameter) noexcept;
 #else
+#if defined(__aarch64__)
+    // Callee-saved AArch64 state (AAPCS64); offsets are used by fiber_context_aarch64.S.
+    struct Context {
+        std::uintptr_t sp{};            // 0
+        std::uintptr_t x19_x30[12]{};   // 8: x19..x28, x29 (frame), x30 (resume address)
+        std::uint64_t d8_d15[8]{};      // 104
+        std::uint64_t fpcr{};           // 168
+    };
+#else
     struct Context {
         std::uintptr_t rsp{};
         std::uintptr_t rbx{};
@@ -59,6 +68,7 @@ private:
         std::uint32_t mxcsr{};
         std::uint16_t x87_control{};
     };
+#endif
 
     static void entry_trampoline() noexcept;
     static thread_local Context main_context_;

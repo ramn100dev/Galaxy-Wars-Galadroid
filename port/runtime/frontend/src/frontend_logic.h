@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace dsr::frontend_detail {
@@ -72,9 +73,20 @@ StickVector analog_stick(int raw_x, int raw_y, int deadzone);
 // Two floating on-screen sticks for touch screens. A finger landing on the left
 // half of the window drives the move stick, one on the right half the aim stick;
 // each stick is centred where its finger landed and reads the finger's offset
-// from there, so it works wherever the thumbs rest. Coordinates are window pixels.
+// from there, so it works wherever the thumbs rest. Fingers that land on one of
+// the round on-screen buttons press that DS button instead (sliding onto another
+// button moves the press). Coordinates are window pixels.
 class TouchSticks {
 public:
+    struct Button {
+        std::uint16_t mask = 0;
+        float x = 0.0f, y = 0.0f, radius = 0.0f;
+        std::string_view label;
+    };
+    void set_buttons(std::vector<Button> buttons) { buttons_ = std::move(buttons); }
+    const std::vector<Button>& buttons() const { return buttons_; }
+    std::uint16_t buttons_held() const;
+    bool button_held(std::size_t index) const;
     struct Stick {
         bool held = false;
         std::int64_t finger = 0;
@@ -96,10 +108,17 @@ public:
 private:
     StickVector vector(const Stick& stick) const;
     Stick* stick_for(std::int64_t finger);
+    int button_at(float x, float y) const;
     Stick move_, aim_;
+    std::vector<Button> buttons_;
+    std::vector<std::pair<std::int64_t, int>> button_fingers_; // finger -> button index
     float radius_ = 96.0f;
     float deadzone_ = 0.15f;
 };
+// Default on-screen buttons for a landscape window: A/B/X/Y diamond in the top-right
+// corner, the bomb (L) under it and START top-left, sized from the window height so
+// they sit in the side bands beside a 4:3 game image on phones.
+std::vector<TouchSticks::Button> touch_button_layout(int width, int height);
 // D-pad bits that a stick vector stands for in 8-way menus (threshold per axis).
 std::uint16_t dpad_from_vector(const StickVector& stick, float threshold = 0.5f);
 

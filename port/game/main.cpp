@@ -463,7 +463,12 @@ std::string language_name(std::uint8_t language) {
     }
 }
 } // namespace
+#if defined(DQ9_ENTRY_NAME)
+int DQ9_ENTRY_NAME(int argc, char** argv);  // called by a platform entry (android_main.cpp)
+int DQ9_ENTRY_NAME(int argc, char** argv) {
+#else
 int main(int argc, char** argv) {
+#endif
 #if defined(_WIN32)
     SDL_SetMainReady();
     // GUI-subsystem builds have no console. Keep diagnostics beside settings.
@@ -1577,6 +1582,10 @@ int main(int argc, char** argv) {
         }
         galaxies::set_analog_input(in);
         session.step(in);
+        if (frontend_input.flush_save_requested) {
+            frontend_input.flush_save_requested = false;
+            session.flush_save();
+        }
         if (frontend && !chip_hint_shown) {
             if (const dsr::GameCard* card = machine.game_card(); card && card->chip_mismatch_suspected()) {
                 chip_hint_shown = true;

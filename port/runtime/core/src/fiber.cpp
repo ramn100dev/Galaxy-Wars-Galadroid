@@ -21,6 +21,7 @@
 #include <windows.h>
 #else
 #include <cerrno>
+#include <cstddef>
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -186,11 +187,24 @@ Fiber::Fiber(std::function<void()> entry)
     stack_mapping_size_ = mapping_size;
 
     auto* stack_top = stack_start + usable_stack_size;
+#if defined(__aarch64__)
+    static_assert(offsetof(Context, x19_x30) == 8 && offsetof(Context, d8_d15) == 104 &&
+                  offsetof(Context, fpcr) == 168, "fiber_context_aarch64.S offsets");
+    // The first switch "returns" into the trampoline on a fresh 16-byte aligned stack,
+    // with a null frame pointer ending unwinds there.
+    context_.sp = reinterpret_cast<std::uintptr_t>(stack_top) & ~static_cast<std::uintptr_t>(15);
+    context_.x19_x30[10] = 0;
+    context_.x19_x30[11] = reinterpret_cast<std::uintptr_t>(&Fiber::entry_trampoline);
+    std::uint64_t fpcr = 0;
+    asm volatile("mrs %0, fpcr" : "=r"(fpcr));
+    context_.fpcr = fpcr;
+#else
     context_.rsp = reinterpret_cast<std::uintptr_t>(stack_top) - sizeof(std::uintptr_t);
     *reinterpret_cast<std::uintptr_t*>(context_.rsp) = 0;
     context_.rip = &Fiber::entry_trampoline;
     asm volatile("stmxcsr %0" : "=m"(context_.mxcsr));
     asm volatile("fnstcw %0" : "=m"(context_.x87_control));
+#endif
 }
 
 Fiber::~Fiber() {

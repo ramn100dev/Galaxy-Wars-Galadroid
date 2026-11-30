@@ -76,6 +76,7 @@ struct InputState {
     bool window_unfocused = false;     // pause_when_unfocused is on and the window lost input focus
     bool pause_toggle_requested = false; // One-shot: the pause hotkey was pressed (works without the debug tool).
     bool screenshot_requested = false; // One-shot: set by the poll that saw the key or Select+Start tap.
+    bool flush_save_requested = false; // One-shot: the app is going to the background (mobile) and may be killed.
     std::uint32_t debug_actions = 0;
     std::vector<EditorEvent> editor_events;
     std::uint16_t editor_buttons = 0; // Controller-only annotation grid; never guest input.
@@ -88,8 +89,15 @@ enum class ScreenLayout { Vertical, Horizontal, TopFocus, BottomFocus, SingleTop
 struct FrontendConfig {
     std::string title = "DQ9-Remastered";
     int window_scale = 3;
+#if defined(__ANDROID__)
+    // Phones: the top screen alone fills the landscape display; the side bands hold
+    // the on-screen buttons and the thumbs (the bottom screen is only a radar in play).
+    bool fullscreen = true;
+    ScreenLayout layout = ScreenLayout::SingleTop;
+#else
     bool fullscreen = false;           // auto-enabled on Steam Deck
     ScreenLayout layout = ScreenLayout::Vertical;
+#endif
     bool integer_scaling = false;
     bool linear_filter = false;
     int audio_rate = 48000;

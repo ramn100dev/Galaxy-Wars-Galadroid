@@ -418,14 +418,45 @@ TouchSticks::Stick* TouchSticks::stick_for(std::int64_t finger) {
     return nullptr;
 }
 
+int TouchSticks::button_at(float x, float y) const {
+    for (std::size_t i = 0; i < buttons_.size(); ++i) {
+        const float dx = x - buttons_[i].x, dy = y - buttons_[i].y;
+        const float reach = buttons_[i].radius * 1.15f; // thumbs are wider than the drawing
+        if (dx * dx + dy * dy <= reach * reach) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+std::uint16_t TouchSticks::buttons_held() const {
+    std::uint16_t mask = 0;
+    for (const auto& [finger, index] : button_fingers_)
+        if (index >= 0 && static_cast<std::size_t>(index) < buttons_.size()) mask |= buttons_[index].mask;
+    return mask;
+}
+
+bool TouchSticks::button_held(std::size_t index) const {
+    for (const auto& [finger, held] : button_fingers_)
+        if (held == static_cast<int>(index)) return true;
+    return false;
+}
+
 void TouchSticks::finger_down(std::int64_t finger, float x, float y, float window_width) {
-    if (stick_for(finger)) finger_up(finger); // a repeated down restarts that stick
+    finger_up(finger); // a repeated down restarts whatever that finger held
+    if (const int button = button_at(x, y); button >= 0) {
+        button_fingers_.emplace_back(finger, button);
+        return;
+    }
     Stick& stick = x < window_width * 0.5f ? move_ : aim_;
     if (stick.held) return; // a second finger on the same side does not steal it
     stick = {true, finger, x, y, x, y};
 }
 
 void TouchSticks::finger_motion(std::int64_t finger, float x, float y) {
+    for (auto& [id, index] : button_fingers_) {
+        if (id != finger) continue;
+        if (const int button = button_at(x, y); button >= 0) index = button;
+        return;
+    }
     Stick* stick = stick_for(finger);
     if (!stick) return;
     const float dx = x - stick->origin_x;
@@ -438,11 +469,27 @@ void TouchSticks::finger_motion(std::int64_t finger, float x, float y) {
 
 void TouchSticks::finger_up(std::int64_t finger) {
     if (Stick* stick = stick_for(finger)) *stick = {};
+    std::erase_if(button_fingers_, [finger](const auto& entry) { return entry.first == finger; });
 }
 
 void TouchSticks::clear() {
     move_ = {};
     aim_ = {};
+    button_fingers_.clear();
+}
+
+std::vector<TouchSticks::Button> touch_button_layout(int width, int height) {
+    const float w = static_cast<float>(width), h = static_cast<float>(height);
+    const float r = h * 0.07f;
+    const float cx = w - 2.6f * r, cy = 2.6f * r, d = 1.3f * r;
+    return {
+        {kBtnA, cx + d, cy, r, "A"},
+        {kBtnB, cx, cy + d, r, "B"},
+        {kBtnX, cx, cy - d, r, "X"},
+        {kBtnY, cx - d, cy, r, "Y"},
+        {kBtnL, w - 1.7f * r, cy + d + 3.0f * r, r * 1.1f, "BOMB"},
+        {kBtnStart, 1.8f * r, 1.5f * r, r * 0.8f, "START"},
+    };
 }
 
 StickVector TouchSticks::vector(const Stick& stick) const {

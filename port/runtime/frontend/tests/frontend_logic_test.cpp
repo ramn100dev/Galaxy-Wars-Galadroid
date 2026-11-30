@@ -466,6 +466,34 @@ int main() {
         assert(!sticks.move_stick().held && !sticks.move().active && sticks.aim().active);
         sticks.clear();
         assert(!sticks.aim().active);
+
+        // On-screen buttons: a finger on one presses it instead of starting a stick,
+        // sliding onto another moves the press, lifting releases it.
+        const auto layout = touch_button_layout(2400, 1080);
+        assert(layout.size() == 6);
+        for (const auto& button : layout) {
+            // Every button sits beside the centred 4:3 image (1440 px wide) on a 20:9 phone.
+            const bool beside = button.x + button.radius <= 480.0f || button.x - button.radius >= 1920.0f;
+            assert(beside && button.y - button.radius >= 0.0f);
+        }
+        sticks.set_buttons(layout);
+        const auto& a = layout[0];
+        const auto& b = layout[1];
+        assert(a.mask == kBtnA && b.mask == kBtnB);
+        sticks.finger_down(20, a.x, a.y, 2400.0f);
+        assert(sticks.buttons_held() == kBtnA && !sticks.aim_stick().held && sticks.button_held(0));
+        sticks.finger_motion(20, b.x, b.y);
+        assert(sticks.buttons_held() == kBtnB);
+        sticks.finger_motion(20, 1200.0f, 540.0f);                   // off every button: keeps B
+        assert(sticks.buttons_held() == kBtnB);
+        sticks.finger_down(21, 2000.0f, 900.0f, 2400.0f);            // aim stick still works
+        assert(sticks.aim_stick().held);
+        sticks.finger_up(20);
+        assert(sticks.buttons_held() == 0 && sticks.aim_stick().held);
+        sticks.finger_down(22, layout[4].x, layout[4].y, 2400.0f);
+        assert(sticks.buttons_held() == kBtnL);                      // bomb
+        sticks.clear();
+        assert(sticks.buttons_held() == 0);
     }
     {
         auto config = default_config();

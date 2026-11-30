@@ -210,6 +210,21 @@ public:
                                indices.data(), static_cast<int>(indices.size()));
         };
         SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+        int width = 0, height = 0;
+        SDL_GetRendererOutputSize(renderer_, &width, &height);
+        touch_sticks_.set_buttons(frontend_detail::touch_button_layout(width, height)); // follows rotation/resizes
+        ui_detail::UiCanvas canvas(renderer_);
+        const auto& buttons = touch_sticks_.buttons();
+        for (std::size_t i = 0; i < buttons.size(); ++i) {
+            const auto& button = buttons[i];
+            const bool held = touch_sticks_.button_held(i);
+            disc(button.x, button.y, button.radius, SDL_Color{150, 255, 120, static_cast<Uint8>(held ? 110 : 45)});
+            const int scale = std::max(1, static_cast<int>(button.radius / (button.label.size() > 1 ? 24.0f : 12.0f)));
+            canvas.text(static_cast<int>(button.x) - canvas.text_width(button.label, scale) / 2,
+                        static_cast<int>(button.y) - 4 * scale, button.label,
+                        ui_detail::UiColor{220, 255, 200, static_cast<Uint8>(held ? 255 : 170)}, scale);
+        }
+        SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
         const float radius = touch_sticks_.radius();
         for (const auto* stick : {&touch_sticks_.move_stick(), &touch_sticks_.aim_stick()}) {
             if (!stick->held) continue;
@@ -226,6 +241,7 @@ public:
         state.buttons = 0;
         state.move_active = false;
         state.aim_active = false;
+        state.flush_save_requested = false;
         state.editor_events.clear();
         state.menu_actions.clear();
         state.editor_buttons = 0;
@@ -288,10 +304,15 @@ public:
             }
             if (event.type == SDL_WINDOWEVENT) {
                 if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+                    state.flush_save_requested = true;
                     window_unfocused_ = true;
                     touch_sticks_.clear(); // a finger lifted while away never reports FINGERUP
                 }
                 else if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) window_unfocused_ = false;
+            }
+            if (event.type == SDL_APP_WILLENTERBACKGROUND || event.type == SDL_APP_TERMINATING) {
+                state.flush_save_requested = true;
+                touch_sticks_.clear();
             }
             if (event.type == SDL_CONTROLLERDEVICEADDED) open_controller(event.cdevice.which);
             if (event.type == SDL_CONTROLLERDEVICEREMOVED) remove_controller(event.cdevice.which);
@@ -475,6 +496,7 @@ public:
                 const float x = event.tfinger.x * static_cast<float>(width);
                 const float y = event.tfinger.y * static_cast<float>(height);
                 touch_sticks_.configure(static_cast<float>(std::min(width, height)) * static_cast<float>(config_.touch_stick_size) / 100.0f, 0.15f);
+                if (event.type == SDL_FINGERDOWN) touch_sticks_.set_buttons(frontend_detail::touch_button_layout(width, height));
                 if (event.type == SDL_FINGERDOWN) touch_sticks_.finger_down(event.tfinger.fingerId, x, y, static_cast<float>(width));
                 else if (event.type == SDL_FINGERMOTION) touch_sticks_.finger_motion(event.tfinger.fingerId, x, y);
                 else touch_sticks_.finger_up(event.tfinger.fingerId);
@@ -512,6 +534,8 @@ public:
         int key_count = 0;
         const Uint8* keys = SDL_GetKeyboardState(&key_count);
         if (!annotation_route && !menu_route) {
+            // Android's back key (trapped by the host) is the DS B button.
+            if (SDL_SCANCODE_AC_BACK < key_count && keys[SDL_SCANCODE_AC_BACK]) state.buttons |= kBtnB;
             const int ff_key = config_data_.key_fast_forward;
             if (ff_key > 0 && ff_key < key_count && keys[ff_key]) state.fast_forward = true;
             for (std::size_t i = 0; i < config_data_.keycodes.size(); ++i) {
@@ -541,6 +565,7 @@ public:
             const auto aim = touch_sticks_.aim();
             // The move stick also drives 8-way menus; the game only sees its exact angle in play.
             state.buttons |= frontend_detail::dpad_from_vector(move);
+            state.buttons |= touch_sticks_.buttons_held();
             if (config_.twin_stick && move.active) {
                 state.move_active = true;
                 state.move_x = move.x;
@@ -947,6 +972,44 @@ public:
         const auto sleep_deadline = next_frame_ - tail;
         if (now < sleep_deadline) std::this_thread::sleep_until(sleep_deadline);
         while (std::chrono::steady_clock::now() < next_frame_) std::this_thread::yield();
+    }
+    // Renders one frame of the phone layout (top screen only, on-screen buttons, both
+    // sticks held) into a PNG with the software renderer, to check the touch overlay
+    // without a device. `top` is a 256x192 ARGB frame.
+    static bool capture_touch_controls(const std::filesystem::path& path, const std::uint32_t* top,
+                                       int width, int height) {
+        SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_ARGB8888);
+        SdlFrontend view;
+        view.renderer_ = surface ? SDL_CreateSoftwareRenderer(surface) : nullptr;
+        if (!view.renderer_) {
+            if (surface) SDL_FreeSurface(surface);
+            return false;
+        }
+        view.config_.layout = ScreenLayout::SingleTop;
+        view.config_.touch_sticks = true;
+        bool success = view.create_screen_texture(0, 1) && view.create_screen_texture(1, 1);
+        const float w = static_cast<float>(width), h = static_cast<float>(height);
+        view.touch_sticks_.configure(std::min(w, h) * static_cast<float>(view.config_.touch_stick_size) / 100.0f, 0.15f);
+        view.touch_sticks_.set_buttons(frontend_detail::touch_button_layout(width, height));
+        view.touch_sticks_.finger_down(1, w * 0.14f, h * 0.70f, w);   // left thumb: move up-right
+        view.touch_sticks_.finger_motion(1, w * 0.14f + h * 0.10f, h * 0.70f - h * 0.06f);
+        view.touch_sticks_.finger_down(2, w * 0.86f, h * 0.75f, w);   // right thumb: aim left
+        view.touch_sticks_.finger_motion(2, w * 0.86f - h * 0.12f, h * 0.75f);
+        const auto& buttons = view.touch_sticks_.buttons();
+        view.touch_sticks_.finger_down(3, buttons[0].x, buttons[0].y, w); // A held
+        std::vector<std::uint32_t> bottom(kScreenW * kScreenH, 0xff000000u);
+        if (success) {
+            view.present(top, bottom.data());
+            success = ui_detail::save_renderer_png(view.renderer_, path, width, height);
+        }
+        for (auto& texture : view.textures_) {
+            if (texture) SDL_DestroyTexture(texture);
+            texture = nullptr;
+        }
+        SDL_DestroyRenderer(view.renderer_);
+        view.renderer_ = nullptr;
+        SDL_FreeSurface(surface);
+        return success;
     }
     static bool capture_screenshots(const std::filesystem::path& directory) {
         constexpr std::array<std::array<int, 2>, 4> sizes{{{{768, 1152}}, {{1280, 800}}, {{800, 600}}, {{3072, 1920}}}};
@@ -1650,6 +1713,11 @@ private:
 } // namespace
 
 namespace ui_detail {
+bool capture_touch_controls_screenshot(const std::filesystem::path& path, const std::uint32_t* top,
+                                       int width, int height) {
+    return SdlFrontend::capture_touch_controls(path, top, width, height);
+}
+
 bool capture_debug_screenshots(const std::filesystem::path& directory) {
     return SdlFrontend::capture_screenshots(directory);
 }
