@@ -42,6 +42,8 @@ cd port && .venv/bin/python -m unittest discover -s tests -p 'test_*.py'   # her
   `.venv/bin/python -m recomp --manifest build/gen/arm9.manifest.json --out build/gen/arm9 --extra-entries title/extra_entries_arm9.txt` (y lo mismo con `arm7.manifest.json` → `build/gen/arm7`).
 - **Guardado:** el chip es una **EEPROM de 64 KB**. `build/gen/abi.ini` lleva `[cartridge] backup_type = eeprom64k` (es el valor por defecto de `tools/build_port.py` en este fork). Con flash (el automático) el juego dice *"Unable to save game data"*.
 - **Los cierres por `no recompiled ARM9 entry`** son fallos del recompilador (`recomp/emitter.py`), no del juego. Corregidos hasta ahora, con su test: tablas de saltos `add pc, pc, rX, lsl #2` cuyas entradas vacías son `bx lr` o `pop {…, pc}` (antes solo contaba los `b`), y `blx lr` (escribía `lr` antes de leer el destino). Para buscar más: comparar el `cmp` de cada tabla con los `case` generados (las 116 tablas del ARM9 cuadran) y jugar Retro Evolved durante mucho rato.
+- **Android no permite `link()`** (enlaces duros) en los datos de la app: la copia de seguridad del guardado anterior se publicaba con `link()`, así que si ya había un `.sav`, el guardado nuevo no se escribía nunca ("SAVE FAILED"). Ahora hay alternativa (`rename_no_replace` en `periph.cpp`, test `test_save_backup_without_hard_links`). No uses `renameat2`: seccomp lo mata en Android antiguos.
+- Textos del juego: `files/Lang*.bin`, entradas de 16 bytes desde 0x10 (`hash64`, desplazamiento **relativo a la entrada**, relleno). El código carga el hash como dos literales: buscarlos en `arm9.bin` lleva a la función que usa el texto.
 - Si el runtime aborta, `dsr::set_fatal_report` recibe antes el motivo (Android lo muestra en pantalla).
 
 ## Datos del juego (ROM europea YGLP, módulo principal ARM9)
@@ -56,6 +58,7 @@ cd port && .venv/bin/python -m unittest discover -s tests -p 'test_*.py'   # her
 | `0x02016c5c` | actualización de la nave: si \|mov\|² > `0x333`, velocidad += mov × aceleración; rumbo hacia atan2 |
 | `0x0231cf80` | objeto nave (en el primer nivel): +4/+8 posición, +0xC/+0x10 velocidad, +0x24 rumbo |
 | `0x0208955c` | validación de la fuente NFTR (`fontu16.NFTR`); no la sustituyas |
+| `0x021a9bbc` | `[0x021a9b54+0x68]`: "juego de Wii conectado". Abre la galaxia **LAMBDA** (si no: "To unlock connect to Wii Game"). Lo escribe `0x020d8734` y lo leen `0x020cb870`/`0x020cc130`; el enganche de entrada lo pone a 1 en cada ciclo |
 | `0x021a54c0` | estado de pantalla: `0x10` jugando, `0x11` menú de pausa, `0x12` Game Over, `0x03` selección de dron y resultados (lo usa `galaxies::in_gameplay`). La rutina de entrada también se ejecuta en los menús. |
 
 ## Controles (frontend SDL, `frontend.conf` en `~/.config/dq9-remastered/`)

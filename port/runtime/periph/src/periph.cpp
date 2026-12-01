@@ -775,6 +775,20 @@ struct GameCard::Impl {
         }
     }
 
+#if !defined(_WIN32)
+    // rename() that fails with EEXIST instead of replacing `target`. Checks first (only this
+    // process writes the backups folder, so the window is harmless). Not renameat2: older
+    // Android seccomp filters kill the app on syscalls bionic did not use yet.
+    static int rename_no_replace(const std::filesystem::path& source, const std::filesystem::path& target) {
+        struct stat existing {};
+        if (::lstat(target.c_str(), &existing) == 0) {
+            errno = EEXIST;
+            return -1;
+        }
+        return ::rename(source.c_str(), target.c_str());
+    }
+#endif
+
     // Publish without replacing even a destination created after candidate selection.
     // On failure the source stays intact; after success, a leftover source is harmless cleanup.
     static void publish_new_save_file(const std::filesystem::path& source,
@@ -784,8 +798,16 @@ struct GameCard::Impl {
             throw std::system_error(static_cast<int>(GetLastError()), std::system_category(),
                                     "publish save backup");
 #else
-        if (::link(source.c_str(), target.c_str()) != 0)
-            throw std::system_error(errno, std::generic_category(), "publish save backup");
+        if (::link(source.c_str(), target.c_str()) != 0) {
+            const int error = errno;
+            // Android forbids hard links in app storage (SELinux: EACCES/EPERM) and some
+            // filesystems lack them. Fall back to a rename that still never replaces a file.
+            if (error != EACCES && error != EPERM && error != ENOSYS && error != EOPNOTSUPP && error != EXDEV)
+                throw std::system_error(error, std::generic_category(), "publish save backup");
+            if (rename_no_replace(source, target) != 0)
+                throw std::system_error(errno, std::generic_category(), "publish save backup");
+            return;
+        }
         if (::unlink(source.c_str()) != 0)
             std::fprintf(stderr, "[dsr] warning: backup published, but its staging file could not be removed: %s\n",
                          source.c_str());

@@ -32,6 +32,7 @@ bool collide_next_backup = false;
 bool deny_restore_commit = false;
 bool deny_pending_cleanup = false;
 bool deny_stage_publication = false;
+bool deny_hard_links = false; // Android app storage: SELinux refuses every link()
 std::string restore_target;
 std::string collided_target;
 std::string retained_stage;
@@ -47,6 +48,7 @@ struct Scope {
         deny_restore_commit = false;
         deny_pending_cleanup = false;
         deny_stage_publication = false;
+        deny_hard_links = false;
         restore_target.clear();
         collided_target.clear();
         retained_stage.clear();
@@ -57,6 +59,10 @@ struct Scope {
 extern "C" int link(const char* source, const char* target) noexcept {
     if (save_fault::deny_stage_publication && save_fault::has_suffix(source, ".pending")) {
         save_fault::retained_stage = source;
+        errno = EIO; // a real failure, not a refused hard link (that has a rename fallback)
+        return -1;
+    }
+    if (save_fault::deny_hard_links) {
         errno = EACCES;
         return -1;
     }
@@ -1257,6 +1263,38 @@ void test_save_backup_publish_collision(const std::filesystem::path& rom,
     assert(card.save_write_status() == dsr::GameCard::SaveWriteStatus::Saved);
 }
 
+// Android denies hard links in app storage: backups of a previous save (and restores) must
+// still be published, by renaming without replacing.
+void test_save_backup_without_hard_links(const std::filesystem::path& rom,
+                                         const std::filesystem::path& directory) {
+    save_fault::Scope scope;
+    std::filesystem::create_directories(directory);
+    const auto save = directory / "nolinks.sav";
+    write_bytes(save, std::string(1024, '\x5a')); // an older save of another chip size
+    save_fault::deny_hard_links = true;
+    {
+        dsr::GameCard card(rom, save, dsr::BackupType::Eeprom512B);
+        write_eeprom_byte(card, 0x11);
+        assert(card.flush_save());
+        assert(card.save_write_status() == dsr::GameCard::SaveWriteStatus::Saved);
+        assert(slurp(save).size() == 512);
+        const auto backups = save_backups(save);
+        assert(backups.size() == 1);
+        assert(slurp(backups.front()) == std::string(1024, '\x5a'));
+    }
+    const std::string first = slurp(save);
+    {
+        dsr::GameCard card(rom, save, dsr::BackupType::Eeprom512B);
+        write_eeprom_byte(card, 0x22);
+        assert(card.flush_save());
+        const auto backups = save_backups(save);
+        assert(backups.size() == 2);
+        assert(slurp(backups.back()) == first);
+        card.restore_save();
+        assert(slurp(save) == first);
+    }
+}
+
 void test_save_restore_staged_failures(const std::filesystem::path& rom,
                                         const std::filesystem::path& directory) {
     save_fault::Scope faults;
@@ -1683,6 +1721,7 @@ int main() {
 #if defined(__linux__)
     test_save_backup_publish_collision(rom, temp.path / "publish-collision");
     test_save_restore_staged_failures(rom, temp.path / "staged-failures");
+    test_save_backup_without_hard_links(rom, temp.path / "no-hard-links");
 #endif
     test_backup_flash_round_trip(rom, temp.path / "saves" / "nested" / "flash.sav");
     test_dsv_import(rom, temp.path / "import.dsv");

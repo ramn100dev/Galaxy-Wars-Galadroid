@@ -25,6 +25,11 @@
 //   0x021a54c0     screen state ([0x021a4d20 + 0x7a0], also checked by the ship):
 //                  0x10 in play, 0x11 pause menu, 0x12 Game Over, 0x03 drone select
 //                  and level results, other values in the remaining menus.
+//   0x021a9bbc     ([0x021a9b54 + 0x68]) "Wii game linked": set to 1 by
+//                  0x020d8734 after a Wii connection; func_020cb870 (galaxy
+//                  info: LAMBDA "Locked / To unlock connect to Wii Game") and
+//                  the check at 0x020cc130 (entering LAMBDA) only check it. The port sets it,
+//                  so LAMBDA is open without the Wii.
 namespace galaxies {
 namespace {
 
@@ -34,6 +39,7 @@ constexpr std::uint32_t kMoveVector = 0x021a8d60u;
 constexpr std::uint32_t kAimVector = 0x021a8d68u;
 constexpr std::uint32_t kScreenState = 0x021a54c0u;
 constexpr std::uint32_t kStateInPlay = 0x10u;
+constexpr std::uint32_t kWiiLinked = 0x021a9b54u + 0x68u;
 // Smallest move length the ship still thrusts with (see above), plus a margin.
 constexpr float kMinThrust = 0.46f;
 
@@ -74,6 +80,8 @@ void write_vector(dsr::Cpu* cpu, std::uint32_t address, const Vector& v) {
 
 void input_tick_hook(dsr::Cpu* cpu) {
     g_original_input_tick(cpu);
+    // Same as having linked the Wii game once (the code at 0x020d8734 stores 1 on success).
+    if (cpu->m->read32(dsr::CpuId::Arm9, kWiiLinked) == 0) cpu->m->write32(dsr::CpuId::Arm9, kWiiLinked, 1);
     if (g_move.active.load(std::memory_order_relaxed)) write_vector(cpu, kMoveVector, g_move);
     if (g_aim.active.load(std::memory_order_relaxed)) write_vector(cpu, kAimVector, g_aim);
 }
