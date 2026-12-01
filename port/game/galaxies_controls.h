@@ -26,4 +26,8 @@ InstallResult install_controls(dsr::Machine& machine);
 // length (0..1] scales the thrust; a unit vector is the DS full speed.
 void set_analog_input(const dsr::InputState& input);
 
+// True while a level or a Retro Evolved game is being played (not in menus, the pause
+// menu, Game Over or the results screen), from the game's own screen state.
+bool in_gameplay();
+
 } // namespace galaxies

@@ -802,6 +802,27 @@ def _make_specs() -> list[FunctionSpec]:
         terminal=True, index_reg=5,
     ))
 
+    # Geometry Wars: Galaxies (0x02073a48): `bx lr` slots inside a B table are empty
+    # cases, not the end of the table; the CMP bound (here 4) sizes it.
+    mixed = [
+        _arm_dp(13, 0xFF, rd=1, rn=0, set_flags=False, immediate=True),  # mov r1, #0xff
+        _arm_dp(10, 4, rn=0, immediate=True),  # cmp r0, #4
+        _arm_dp(4, 2 << 7, rd=15, rn=15, set_flags=False, condition=9),  # addls pc, pc, r0, lsl #2
+        ARM_BX_LR,  # index > 4
+        _arm_branch(16, 36),  # 0 -> r1 = 0
+        ARM_BX_LR,  # 1: empty slot
+        _arm_branch(24, 44),  # 2 -> r1 = 2
+        ARM_BX_LR,  # 3: empty slot
+        _arm_branch(32, 52),  # 4 -> r1 = 4 (unreachable when only B slots were counted)
+    ]
+    for value in (0, 2, 4):
+        mixed.extend((_arm_dp(13, value, rd=1, rn=0, set_flags=False, immediate=True), ARM_BX_LR))
+    specs.append(FunctionSpec(
+        "arm_pc_branch_table_bx_slots", "computed_jump", False,
+        b"".join(_arm_word(word) for word in mixed),
+        terminal=True, index_reg=0,
+    ))
+
 
     for opcode, name in ((0, "and"), (1, "eor"), (2, "lsl"), (3, "lsr"), (4, "asr"), (5, "adc"), (6, "sbc"), (7, "ror"), (8, "tst"), (10, "cmp"), (11, "cmn"), (12, "orr"), (13, "mul"), (14, "bic"), (15, "mvn")):
         specs.append(FunctionSpec(f"thumb_{name}", "thumb_dp", True, _thumb_halfword(_thumb_alu(opcode))))
@@ -2106,6 +2127,28 @@ class RecompilerDifferentialTests(unittest.TestCase):
             if close is not None:
                 close()
 
+
+    def test_pc_branch_table_with_bx_slots_reaches_every_case(self):
+        slot = next(i for i, spec in enumerate(self.specs) if spec.name == "arm_pc_branch_table_bx_slots")
+        spec = self.specs[slot]
+        inputs = ((0, 0), (1, 0xFF), (2, 2), (3, 0xFF), (4, 4), (5, 0xFF), (0xFFFFFFFF, 0xFF))
+        states = []
+        for sample, (value, _) in enumerate(inputs):
+            state = _make_state(spec, slot, sample, random.Random(sample))
+            state.slot_address = self.functions[slot]["addr"]
+            state.regs[0] = value
+            states.append(state)
+        native = self._native_batch(states)
+        uc, returned = self._new_unicorn()
+        try:
+            for state, actual, (_, expected_value) in zip(states, native, inputs):
+                expected = self._run_unicorn(uc, returned, state)
+                self.assertEqual(actual.regs, expected.regs)
+                self.assertEqual(actual.regs[1], expected_value)
+        finally:
+            close = getattr(uc, "close", None)
+            if close is not None:
+                close()
 
     def test_guarded_pc_branch_table_after_rebasing_subs_matches_unicorn(self):
         slot = next(i for i, spec in enumerate(self.specs) if spec.name == "arm_pc_branch_table_guarded")

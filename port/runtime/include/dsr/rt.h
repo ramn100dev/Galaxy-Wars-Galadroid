@@ -9,6 +9,13 @@
 
 namespace dsr {
 
+// Called once with a one-line reason just before the runtime aborts on a fatal guest
+// error (missing recompiled entry, undefined instruction, unknown SWI, thread layer),
+// so a host without a console (Android) can show it. Null (default) = stderr only.
+using FatalReport = void (*)(const char* reason);
+void set_fatal_report(FatalReport report);
+void report_fatal(const char* format, ...);
+
 // Called at function entries and loop headers when c->budget <= 0.
 // pc is the guest address of the block being entered (resume point used as
 // the IRQ return address). May deliver IRQs (nested guest calls) and/or

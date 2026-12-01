@@ -3,12 +3,31 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
 
 namespace dsr {
+
+namespace {
+FatalReport g_fatal_report = nullptr;
+}
+
+void set_fatal_report(FatalReport report) { g_fatal_report = report; }
+
+void report_fatal(const char* format, ...) {
+    if (!g_fatal_report) return;
+    char text[256];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(text, sizeof text, format, args);
+    va_end(args);
+    const FatalReport report = g_fatal_report;
+    g_fatal_report = nullptr; // never re-enter from a failure inside the report
+    report(text);
+}
 namespace {
 std::uint64_t guest_hash(Cpu* cpu, std::uint32_t addr, std::uint32_t size) {
     std::uint64_t hash = 0xcbf29ce484222325ull;
@@ -121,6 +140,8 @@ std::uint64_t guest_region_hash(Cpu* cpu, const DispatchRegionEntry& region) {
         }
     }
     std::fflush(nullptr);
+    report_fatal("no recompiled %s entry for 0x%08x (caller 0x%08x)",
+                 cpu->id == CpuId::Arm9 ? "ARM9" : "ARM7", target, caller);
     std::abort();
 }
 
@@ -132,6 +153,8 @@ std::uint64_t guest_region_hash(Cpu* cpu, const DispatchRegionEntry& region) {
         std::fprintf(stderr, " r%u=%08x", i, cpu->r[i]);
     std::fprintf(stderr, " CPSR=%08x\n", dsr_mrs_cpsr(cpu));
     std::fflush(nullptr);
+    report_fatal("unimplemented %s BIOS SWI 0x%02x at 0x%08x", cpu->id == CpuId::Arm9 ? "ARM9" : "ARM7",
+                 number, pc);
     std::abort();
 }
 
@@ -457,6 +480,7 @@ void dsr_mcr(Cpu* c, unsigned cp, unsigned op1, unsigned crn, unsigned crm, unsi
     for (unsigned i = 0; i < 15; ++i) std::fprintf(stderr, " r%u=%08x", i, c->r[i]);
     std::fprintf(stderr, " CPSR=%08x\n", dsr_mrs_cpsr(c));
     std::fflush(nullptr);
+    report_fatal("undefined %s instruction 0x%08x at 0x%08x", c->id == CpuId::Arm9 ? "ARM9" : "ARM7", insn, pc);
     std::abort();
 }
 

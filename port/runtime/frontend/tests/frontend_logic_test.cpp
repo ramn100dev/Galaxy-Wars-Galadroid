@@ -469,29 +469,66 @@ int main() {
 
         // On-screen buttons: a finger on one presses it instead of starting a stick,
         // sliding onto another moves the press, lifting releases it.
-        const auto layout = touch_button_layout(2400, 1080);
-        assert(layout.size() == 6);
-        for (const auto& button : layout) {
-            // Every button sits beside the centred 4:3 image (1440 px wide) on a 20:9 phone.
-            const bool beside = button.x + button.radius <= 480.0f || button.x - button.radius >= 1920.0f;
-            assert(beside && button.y - button.radius >= 0.0f);
+        using Kind = TouchSticks::Button::Kind;
+        const auto find = [](const std::vector<TouchSticks::Button>& layout, std::uint16_t mask) {
+            for (const auto& button : layout) if (button.mask == mask) return button;
+            assert(false);
+            return TouchSticks::Button{};
+        };
+        const auto menu = touch_button_layout(2400, 1080, false);
+        const auto play = touch_button_layout(2400, 1080, true);
+        const auto play_face = touch_button_layout(2400, 1080, true, true);
+        for (const auto* layout : {&menu, &play, &play_face}) {
+            for (std::size_t i = 0; i < layout->size(); ++i) {
+                const auto& button = (*layout)[i];
+                // Beside the centred 4:3 image (1440 px wide) of a 20:9 phone, fully on screen.
+                assert(button.x + button.radius <= 480.0f || button.x - button.radius >= 1920.0f);
+                assert(button.y - button.radius >= 0.0f && button.y + button.radius <= 1080.0f);
+                assert(button.x + button.radius <= 2400.0f);
+                for (std::size_t j = i + 1; j < layout->size(); ++j) {
+                    // Never touching: at least a third of a radius of clear space between any two.
+                    const auto& other = (*layout)[j];
+                    const float gap = std::hypot(button.x - other.x, button.y - other.y) - button.radius - other.radius;
+                    assert(gap >= 0.33f * std::max(button.radius, other.radius));
+                }
+            }
         }
-        sticks.set_buttons(layout);
-        const auto& a = layout[0];
-        const auto& b = layout[1];
-        assert(a.mask == kBtnA && b.mask == kBtnB);
+        // Menus: diamond, no bomb. Play: bomb, no diamond (unless asked). Both: START + settings.
+        const auto has = [](const std::vector<TouchSticks::Button>& layout, Kind kind, std::uint16_t mask) {
+            for (const auto& button : layout) if (button.kind == kind && button.mask == mask) return true;
+            return false;
+        };
+        assert(has(menu, Kind::Ds, kBtnA) && has(menu, Kind::Ds, kBtnY) && !has(menu, Kind::Bomb, kBtnL));
+        assert(has(play, Kind::Bomb, kBtnL) && !has(play, Kind::Ds, kBtnA));
+        assert(has(play_face, Kind::Bomb, kBtnL) && has(play_face, Kind::Ds, kBtnB));
+        for (const auto* layout : {&menu, &play}) {
+            assert(has(*layout, Kind::Ds, kBtnStart) && has(*layout, Kind::Settings, 0));
+        }
+        sticks.set_buttons(menu);
+        const auto a = find(menu, kBtnA);
+        const auto b = find(menu, kBtnB);
         sticks.finger_down(20, a.x, a.y, 2400.0f);
-        assert(sticks.buttons_held() == kBtnA && !sticks.aim_stick().held && sticks.button_held(0));
+        assert(sticks.buttons_held() == kBtnA && !sticks.aim_stick().held);
         sticks.finger_motion(20, b.x, b.y);
         assert(sticks.buttons_held() == kBtnB);
         sticks.finger_motion(20, 1200.0f, 540.0f);                   // off every button: keeps B
         assert(sticks.buttons_held() == kBtnB);
-        sticks.finger_down(21, 2000.0f, 900.0f, 2400.0f);            // aim stick still works
+        sticks.finger_down(21, 2000.0f, 1000.0f, 2400.0f);           // aim stick still works
         assert(sticks.aim_stick().held);
-        sticks.finger_up(20);
+        // Entering play drops the diamond: the held B stops counting, the stick stays.
+        sticks.set_buttons(play);
         assert(sticks.buttons_held() == 0 && sticks.aim_stick().held);
-        sticks.finger_down(22, layout[4].x, layout[4].y, 2400.0f);
-        assert(sticks.buttons_held() == kBtnL);                      // bomb
+        sticks.finger_up(20);
+        const auto bomb = find(play, kBtnL);
+        sticks.finger_down(22, bomb.x, bomb.y, 2400.0f);
+        assert(sticks.buttons_held() == kBtnL);
+        // The gear opens the settings once and presses nothing.
+        for (const auto& button : play) {
+            if (button.kind != Kind::Settings) continue;
+            sticks.finger_down(23, button.x, button.y, 2400.0f);
+        }
+        assert(sticks.take_settings_tap() && !sticks.take_settings_tap());
+        assert(sticks.buttons_held() == kBtnL);
         sticks.clear();
         assert(sticks.buttons_held() == 0);
     }

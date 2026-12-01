@@ -79,14 +79,21 @@ StickVector analog_stick(int raw_x, int raw_y, int deadzone);
 class TouchSticks {
 public:
     struct Button {
-        std::uint16_t mask = 0;
+        enum class Kind { Ds, Bomb, Settings };
+        Kind kind = Kind::Ds;
+        std::uint16_t mask = 0; // DS buttons held while pressed (none for Settings)
         float x = 0.0f, y = 0.0f, radius = 0.0f;
         std::string_view label;
+        int id = 0;             // stable across layouts, so a held press survives a relayout
     };
+    // Replaces the layout (it may change between menus and play); presses are kept by id
+    // and a press whose button left the layout stops counting.
     void set_buttons(std::vector<Button> buttons) { buttons_ = std::move(buttons); }
     const std::vector<Button>& buttons() const { return buttons_; }
     std::uint16_t buttons_held() const;
     bool button_held(std::size_t index) const;
+    // True once after a finger lands on the Settings button.
+    bool take_settings_tap();
     struct Stick {
         bool held = false;
         std::int64_t finger = 0;
@@ -111,14 +118,17 @@ private:
     int button_at(float x, float y) const;
     Stick move_, aim_;
     std::vector<Button> buttons_;
-    std::vector<std::pair<std::int64_t, int>> button_fingers_; // finger -> button index
+    std::vector<std::pair<std::int64_t, int>> button_fingers_; // finger -> button id
+    bool settings_tapped_ = false;
     float radius_ = 96.0f;
     float deadzone_ = 0.15f;
 };
-// Default on-screen buttons for a landscape window: A/B/X/Y diamond in the top-right
-// corner, the bomb (L) under it and START top-left, sized from the window height so
-// they sit in the side bands beside a 4:3 game image on phones.
-std::vector<TouchSticks::Button> touch_button_layout(int width, int height);
+// On-screen buttons for a landscape window, in the side bands beside the 4:3 image
+// (sized from the window height). Always: Settings and START top-left. In menus: a
+// widely spaced A/B/X/Y diamond in the right band. In play: the bomb (L) in the right
+// band, plus the diamond only when `face_buttons_in_play`.
+std::vector<TouchSticks::Button> touch_button_layout(int width, int height, bool gameplay,
+                                                     bool face_buttons_in_play = false);
 // D-pad bits that a stick vector stands for in 8-way menus (threshold per axis).
 std::uint16_t dpad_from_vector(const StickVector& stick, float threshold = 0.5f);
 

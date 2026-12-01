@@ -60,6 +60,8 @@ void parse_line(const std::string& line, ConfigData& cfg) {
         else if (key == "proportional_speed") cfg.frontend.proportional_speed = std::stoi(value) != 0;
         else if (key == "touch_sticks") cfg.frontend.touch_sticks = std::stoi(value) != 0;
         else if (key == "touch_stick_size") cfg.frontend.touch_stick_size = std::clamp(std::stoi(value), 5, 45);
+        else if (key == "touch_face_buttons_in_play") cfg.frontend.touch_face_buttons_in_play = std::stoi(value) != 0;
+        else if (key == "volume_keys_bomb") cfg.frontend.volume_keys_bomb = std::stoi(value) != 0;
         else if (key == "mouse_touch_enabled") cfg.frontend.mouse_touch_enabled = std::stoi(value) != 0;
         else if (key == "controller_guid") cfg.frontend.controller_guid = ui_detail::config_unescape(value);
         else if (key == "language") cfg.language = ui_detail::config_unescape(value);
@@ -322,6 +324,8 @@ std::string serialize_config(const ConfigData& c) {
         << "proportional_speed=" << (c.frontend.proportional_speed ? 1 : 0) << '\n'
         << "touch_sticks=" << (c.frontend.touch_sticks ? 1 : 0) << '\n'
         << "touch_stick_size=" << c.frontend.touch_stick_size << '\n'
+        << "touch_face_buttons_in_play=" << (c.frontend.touch_face_buttons_in_play ? 1 : 0) << '\n'
+        << "volume_keys_bomb=" << (c.frontend.volume_keys_bomb ? 1 : 0) << '\n'
         << "mouse_touch_enabled=" << (c.frontend.mouse_touch_enabled ? 1 : 0) << '\n'
         << "controller_guid=" << ui_detail::config_escape(c.frontend.controller_guid) << '\n'
         << "language=" << ui_detail::config_escape(c.language) << '\n'
@@ -429,21 +433,30 @@ int TouchSticks::button_at(float x, float y) const {
 
 std::uint16_t TouchSticks::buttons_held() const {
     std::uint16_t mask = 0;
-    for (const auto& [finger, index] : button_fingers_)
-        if (index >= 0 && static_cast<std::size_t>(index) < buttons_.size()) mask |= buttons_[index].mask;
+    for (const auto& [finger, id] : button_fingers_)
+        for (const auto& button : buttons_)
+            if (button.id == id) mask |= button.mask;
     return mask;
 }
 
 bool TouchSticks::button_held(std::size_t index) const {
-    for (const auto& [finger, held] : button_fingers_)
-        if (held == static_cast<int>(index)) return true;
+    if (index >= buttons_.size()) return false;
+    for (const auto& [finger, id] : button_fingers_)
+        if (id == buttons_[index].id) return true;
     return false;
+}
+
+bool TouchSticks::take_settings_tap() {
+    const bool tapped = settings_tapped_;
+    settings_tapped_ = false;
+    return tapped;
 }
 
 void TouchSticks::finger_down(std::int64_t finger, float x, float y, float window_width) {
     finger_up(finger); // a repeated down restarts whatever that finger held
     if (const int button = button_at(x, y); button >= 0) {
-        button_fingers_.emplace_back(finger, button);
+        if (buttons_[button].kind == Button::Kind::Settings) settings_tapped_ = true;
+        else button_fingers_.emplace_back(finger, buttons_[button].id);
         return;
     }
     Stick& stick = x < window_width * 0.5f ? move_ : aim_;
@@ -452,9 +465,12 @@ void TouchSticks::finger_down(std::int64_t finger, float x, float y, float windo
 }
 
 void TouchSticks::finger_motion(std::int64_t finger, float x, float y) {
-    for (auto& [id, index] : button_fingers_) {
-        if (id != finger) continue;
-        if (const int button = button_at(x, y); button >= 0) index = button;
+    for (auto& [held_finger, id] : button_fingers_) {
+        if (held_finger != finger) continue;
+        // Sliding a thumb across the face buttons moves the press (never onto Settings).
+        if (const int button = button_at(x, y);
+            button >= 0 && buttons_[button].kind != Button::Kind::Settings)
+            id = buttons_[button].id;
         return;
     }
     Stick* stick = stick_for(finger);
@@ -476,20 +492,41 @@ void TouchSticks::clear() {
     move_ = {};
     aim_ = {};
     button_fingers_.clear();
+    settings_tapped_ = false;
 }
 
-std::vector<TouchSticks::Button> touch_button_layout(int width, int height) {
+std::vector<TouchSticks::Button> touch_button_layout(int width, int height, bool gameplay,
+                                                     bool face_buttons_in_play) {
+    using Kind = TouchSticks::Button::Kind;
     const float w = static_cast<float>(width), h = static_cast<float>(height);
-    const float r = h * 0.07f;
-    const float cx = w - 2.6f * r, cy = 2.6f * r, d = 1.3f * r;
-    return {
-        {kBtnA, cx + d, cy, r, "A"},
-        {kBtnB, cx, cy + d, r, "B"},
-        {kBtnX, cx, cy - d, r, "X"},
-        {kBtnY, cx - d, cy, r, "Y"},
-        {kBtnL, w - 1.7f * r, cy + d + 3.0f * r, r * 1.1f, "BOMB"},
-        {kBtnStart, 1.8f * r, 1.5f * r, r * 0.8f, "START"},
+    // Side band beside the 4:3 image; on squarer screens the controls overlap its edge.
+    const float band = std::max((w - h * 4.0f / 3.0f) * 0.5f, h * 0.34f);
+    const float right = w - band * 0.5f;
+    std::vector<TouchSticks::Button> buttons;
+    const float corner = h * 0.055f;
+    buttons.push_back({Kind::Settings, 0, corner * 1.5f, corner * 1.5f, corner, "", 0x10000});
+    buttons.push_back({Kind::Ds, kBtnStart, corner * 1.5f + h * 0.17f, corner * 1.5f, h * 0.06f, "START", kBtnStart});
+    const bool face = !gameplay || face_buttons_in_play;
+    const auto diamond = [&](float cy) {
+        // Neighbours sit ~1.9 radii apart edge to edge: no overlap, still one thumb's reach.
+        const float r = h * 0.06f;
+        const float d = std::min(r * 2.1f, band * 0.5f - r);
+        const float cx = w - std::max(band * 0.5f, d + r + h * 0.02f);
+        buttons.push_back({Kind::Ds, kBtnA, cx + d, cy, r, "A", kBtnA});
+        buttons.push_back({Kind::Ds, kBtnB, cx, cy + d, r, "B", kBtnB});
+        buttons.push_back({Kind::Ds, kBtnX, cx, cy - d, r, "X", kBtnX});
+        buttons.push_back({Kind::Ds, kBtnY, cx - d, cy, r, "Y", kBtnY});
     };
+    if (!gameplay) {
+        diamond(h * 0.45f);
+    } else if (face) {
+        diamond(h * 0.30f);
+        buttons.push_back({Kind::Bomb, kBtnL, right, h * 0.66f, h * 0.085f, "", kBtnL});
+    } else {
+        // High in the band, away from where the aiming thumb rests.
+        buttons.push_back({Kind::Bomb, kBtnL, right, h * 0.36f, h * 0.095f, "", kBtnL});
+    }
+    return buttons;
 }
 
 StickVector TouchSticks::vector(const Stick& stick) const {

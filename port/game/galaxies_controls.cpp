@@ -3,6 +3,7 @@
 #include <dsr/cpu.h>
 #include <dsr/machine.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -21,6 +22,9 @@
 //                  only while |v|^2 > 0x333 (|v| > ~0.447), and turns its hull
 //                  toward atan2(v).
 //   0x021a8d68     aim vector, same format; any non-zero direction fires.
+//   0x021a54c0     screen state ([0x021a4d20 + 0x7a0], also checked by the ship):
+//                  0x10 in play, 0x11 pause menu, 0x12 Game Over, 0x03 drone select
+//                  and level results, other values in the remaining menus.
 namespace galaxies {
 namespace {
 
@@ -28,6 +32,8 @@ constexpr std::uint32_t kInputTick = 0x02014844u;
 constexpr std::uint64_t kInputTickHash = 0x87e91f3b0dfc0248ull;
 constexpr std::uint32_t kMoveVector = 0x021a8d60u;
 constexpr std::uint32_t kAimVector = 0x021a8d68u;
+constexpr std::uint32_t kScreenState = 0x021a54c0u;
+constexpr std::uint32_t kStateInPlay = 0x10u;
 // Smallest move length the ship still thrusts with (see above), plus a margin.
 constexpr float kMinThrust = 0.46f;
 
@@ -40,6 +46,7 @@ struct Vector {
 Vector g_move;
 Vector g_aim;
 dsr::GuestFn g_original_input_tick = nullptr;
+dsr::Machine* g_machine = nullptr;
 
 std::int32_t to_fixed(float value) {
     return static_cast<std::int32_t>(std::lround(value * 4096.0f));
@@ -81,7 +88,12 @@ InstallResult install_controls(dsr::Machine& machine) {
                              "(this build expects the European ROM)\n");
         return InstallResult::NotThisGame;
     }
+    g_machine = &machine;
     return InstallResult::Installed;
+}
+
+bool in_gameplay() {
+    return g_machine && g_machine->read32(dsr::CpuId::Arm9, kScreenState) == kStateInPlay;
 }
 
 void set_analog_input(const dsr::InputState& input) {

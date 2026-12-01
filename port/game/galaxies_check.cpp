@@ -117,8 +117,8 @@ int main(int argc, char** argv) {
             };
             const std::int32_t mx = rd(0x021a8d60), my = rd(0x021a8d64);
             const std::int32_t ax = rd(0x021a8d68), ay = rd(0x021a8d6c);
-            std::printf("frame %ld move=(%d,%d) %.1f deg aim=(%d,%d) %.1f deg\n", frame, mx, my,
-                        degrees(mx, my), ax, ay, degrees(ax, ay));
+            std::printf("frame %ld play=%d move=(%d,%d) %.1f deg aim=(%d,%d) %.1f deg\n", frame,
+                        galaxies::in_gameplay() ? 1 : 0, mx, my, degrees(mx, my), ax, ay, degrees(ax, ay));
             std::fflush(stdout);
         }
     }

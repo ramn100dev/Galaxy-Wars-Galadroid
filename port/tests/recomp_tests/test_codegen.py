@@ -104,6 +104,57 @@ class RecompilerCodegenTests(unittest.TestCase):
             self.assertNotIn("case 0x00000004u: {", body)
 
 
+    def test_branch_table_counts_return_slots(self):
+        # Geometry Wars: Galaxies 0x0201e2f4: `pop {r3, pc}` slots are empty cases of
+        # a 5-entry table; every index up to the CMP bound must get its case.
+        words = [
+            0xE92D4008,  # 00 push {r3, lr}
+            0xE3510004,  # 04 cmp r1, #4
+            0x908FF101,  # 08 addls pc, pc, r1, lsl #2
+            0xE8BD8008,  # 0c pop {r3, pc}   (index > 4)
+            0xEA000003,  # 10 b 0x24         0
+            0xE8BD8008,  # 14 pop {r3, pc}   1
+            0xEA000003,  # 18 b 0x2c         2
+            0xE8BD8008,  # 1c pop {r3, pc}   3
+            0xEA000003,  # 20 b 0x34         4
+            0xE3A00000, 0xE8BD8008,  # 24 mov r0, #0; pop
+            0xE3A00002, 0xE8BD8008,  # 2c mov r0, #2; pop
+            0xE3A00004, 0xE8BD8008,  # 34 mov r0, #4; pop
+        ]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manifest = self.make_manifest(
+                root, b"".join(word.to_bytes(4, "little") for word in words),
+                [{"addr": SYNTHETIC_BASE, "thumb": False, "size": len(words) * 4, "name": "pop_slots"}])
+            output = root / "generated"
+            emit_manifest(manifest, output)
+            body = (output / "chunk_000.cpp").read_text(encoding="utf-8")
+            for index in range(5):
+                self.assertIn(f"case 0x{index:08x}u: {{", body)
+            self.assertNotIn("case 0x00000005u: {", body)
+
+    def test_blx_lr_calls_the_old_lr_before_linking(self):
+        # Geometry Wars: Galaxies 0x0203c134 keeps a function pointer in lr and calls it
+        # with `blx lr`: the target is lr's value before the link overwrites it.
+        words = [
+            0xE590E000,  # 00 ldr lr, [r0]
+            0xE12FFF3E,  # 04 blx lr
+            0xE3A00001,  # 08 mov r0, #1
+            0xE12FFF1E,  # 0c bx lr
+        ]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manifest = self.make_manifest(
+                root, b"".join(word.to_bytes(4, "little") for word in words),
+                [{"addr": SYNTHETIC_BASE, "thumb": False, "size": len(words) * 4, "name": "blx_lr"}])
+            output = root / "generated"
+            emit_manifest(manifest, output)
+            body = (output / "chunk_000.cpp").read_text(encoding="utf-8")
+            read = body.index("const std::uint32_t blx_target = c->r[14];")
+            link = body.index("c->r[14] = 0x08000008u;", read)
+            self.assertLess(read, link)
+            self.assertIn("::dsr::dsr_call(c, blx_target);", body[link:])
+
     def test_secondary_tail_accepts_only_agreeing_overlapping_owners(self):
         for cpu, thumb in (("arm7", False), ("arm9", False), ("arm9", True)):
             if thumb:

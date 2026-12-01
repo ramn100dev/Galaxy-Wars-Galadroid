@@ -582,12 +582,19 @@ class FunctionEmitter:
         if shift == 2:
             # The nearest compare can be a lower-bound check (`cmp index,#0`)
             # for a conditional ADD, not an upper bound for the table. Prefer
-            # the actual contiguous run of ARM B slots at the computed PC.
+            # the actual contiguous run of one-instruction slots at the computed
+            # PC: each slot is one unconditional control transfer, usually a B but
+            # also a return (`bx lr`, `pop {..., pc}`) for an empty case. Counting
+            # only B slots cut Geometry Wars: Galaxies' tables at 0x02073a48 (10
+            # slots, `bx lr` inside) and 0x0201e2f4 (5 slots, `pop {r3, pc}`) short,
+            # and their last indices reached addresses without a recompiled entry.
             branch_count = 0
             while branch_count < 256:
                 address = pc + branch_count * 4
-                word = self._literal(insn, address, 4)
-                if word is None or (word >> 24) != 0xEA or not self._function_contains(address):
+                if not self._function_contains(address):
+                    break
+                slot = self._decode_at(address)
+                if slot is None or slot.condition != 14 or not self._terminator(slot):
                     break
                 branch_count += 1
             if branch_count:
@@ -1704,10 +1711,12 @@ class FunctionEmitter:
                 body = f"DSR_RET(c, {value});\nreturn;"
             elif is_link:
                 link = insn.next_address | (1 if self.thumb else 0)
+                # BLX Rm reads Rm before it writes LR: `blx lr` (a function pointer held
+                # in lr) must call the old lr, not the return address it is about to set.
                 if shared:
                     body = [
-                        f"c->r[14] = {_u32(link)};",
                         f"dispatch_target = {value};",
+                        f"c->r[14] = {_u32(link)};",
                         f"if ((dispatch_target & 1u) == {1 if self.thumb else 0}u && "
                         f"(dispatch_target & ~1u) >= {_u32(self.begin)} && "
                         f"(dispatch_target & ~1u) < {_u32(self.end)}) goto L_region_dispatch;",
@@ -1718,7 +1727,8 @@ class FunctionEmitter:
                     ]
                     self.stats["dsr_call_sites"] += 1
                     return self._cond(insn, "\n".join(body))
-                body = f"c->r[14] = {_u32(link)};\n::dsr::dsr_call(c, {value});\nDSR_POSTCALL(c, {_u32(link)});"
+                body = (f"const std::uint32_t blx_target = {value};\nc->r[14] = {_u32(link)};\n"
+                        f"::dsr::dsr_call(c, blx_target);\nDSR_POSTCALL(c, {_u32(link)});")
                 self.stats["dsr_call_sites"] += 1
             else:
                 body = "\n".join(self._pc_transfer(insn, value))

@@ -54,7 +54,7 @@ cmake --build "$OUT/arm64" --target dq9 galaxies_check dsr_core_tests -j "$(npro
 step "Java glue (SDLActivity)"
 rm -rf "$STAGE" && mkdir -p "$STAGE/classes" "$STAGE/dex" "$STAGE/lib/arm64-v8a" "$STAGE/assets" "$STAGE/res"
 javac -nowarn --release 11 -classpath "$PLATFORM_JAR" -d "$STAGE/classes" \
-  $(find "$SDL2_SRC/android-project/app/src/main/java" -name '*.java') 2>"$STAGE/javac.log" \
+  $(find "$SDL2_SRC/android-project/app/src/main/java" "$PORT/android/java" -name '*.java') 2>"$STAGE/javac.log" \
   || { cat "$STAGE/javac.log" >&2; exit 1; }
 "$BUILD_TOOLS/d8" --release --min-api $MIN_SDK --lib "$PLATFORM_JAR" --output "$STAGE/dex" \
   $(find "$STAGE/classes" -name '*.class')

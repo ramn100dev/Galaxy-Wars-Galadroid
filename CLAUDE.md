@@ -24,7 +24,7 @@ El C++ generado (`build/gen`) ya existe. Regenerarlo desde la ROM: `tools/build_
 # sin ventana, guionizado, con capturas (salida en work/runs/NOMBRE)
 python3 port/tools/galaxies/run_scripted.py NOMBRE 4800 1200,4799 MOVE:4600:4700:866:-500 AIM:4600:4700:-940:342
 ```
-`run_scripted.py` arranca con una partida nueva y llega al primer nivel hacia el fotograma 4300. `EXTRA=--dump-ram` vuelca la RAM principal (`frame_N_mainram.bin`, base `0x02000000`). Las capturas `.ppm` se convierten con ImageMagick (`montage`, `convert`). **Mira siempre las imágenes antes de sacar conclusiones.**
+`run_scripted.py` arranca con una partida nueva: `MODE=galaxies` (por defecto) juega el primer nivel desde el fotograma ~4000 y `MODE=retro` entra en **Retro Evolved** (modo infinito con todos los tipos de enemigo; el mejor banco de pruebas) hacia el 3100. `EXTRA=--dump-ram` vuelca la RAM principal (`frame_N_mainram.bin`, base `0x02000000`). Las capturas `.ppm` se convierten con ImageMagick (`montage`, `convert`). **Mira siempre las imágenes antes de sacar conclusiones.**
 
 ## Tests
 ```sh
@@ -38,7 +38,11 @@ cd port && .venv/bin/python -m unittest discover -s tests -p 'test_*.py'   # her
 - El único arreglo del runtime que Galaxies necesita es el **re-disparo de la DMA del cartucho por palabra** (`GameCard::set_dma_word_retrigger`, activo por defecto; `MachineConfig::card_dma_word_retrigger`). Sin él, la pantalla se queda en negro. Los dos modos tienen test en `runtime/core/tests/core_tests.cpp`.
 - Para enganchar código del juego: `Machine::replace_function(cpu, módulo, dir, hash, nueva, &original)` comprueba el hash de los bytes originales y devuelve la función original, para poder **envolverla** en vez de reescribirla. El hash está en `build/gen/arm9/fn_table.cpp`.
 - Para encontrar qué escribe en una dirección: `DSR_WATCH=0x0231cf84:0x24` (sale en stderr como `[dsr-watch] ... pc=...`).
-- El código generado no se edita a mano: se regenera.
+- El código generado no se edita a mano: se regenera con el recompilador (unos 25 s):
+  `.venv/bin/python -m recomp --manifest build/gen/arm9.manifest.json --out build/gen/arm9 --extra-entries title/extra_entries_arm9.txt` (y lo mismo con `arm7.manifest.json` → `build/gen/arm7`).
+- **Guardado:** el chip es una **EEPROM de 64 KB**. `build/gen/abi.ini` lleva `[cartridge] backup_type = eeprom64k`; al regenerarlo con `tools/build_port.py`, pasa `--backup-type eeprom64k`. Con flash (el automático) el juego dice *"Unable to save game data"*.
+- **Los cierres por `no recompiled ARM9 entry`** son fallos del recompilador (`recomp/emitter.py`), no del juego. Corregidos hasta ahora, con su test: tablas de saltos `add pc, pc, rX, lsl #2` cuyas entradas vacías son `bx lr` o `pop {…, pc}` (antes solo contaba los `b`), y `blx lr` (escribía `lr` antes de leer el destino). Para buscar más: comparar el `cmp` de cada tabla con los `case` generados (las 116 tablas del ARM9 cuadran) y jugar Retro Evolved durante mucho rato.
+- Si el runtime aborta, `dsr::set_fatal_report` recibe antes el motivo (Android lo muestra en pantalla).
 
 ## Datos del juego (ROM europea YGLP, módulo principal ARM9)
 | Dirección | Qué es |
@@ -52,6 +56,7 @@ cd port && .venv/bin/python -m unittest discover -s tests -p 'test_*.py'   # her
 | `0x02016c5c` | actualización de la nave: si \|mov\|² > `0x333`, velocidad += mov × aceleración; rumbo hacia atan2 |
 | `0x0231cf80` | objeto nave (en el primer nivel): +4/+8 posición, +0xC/+0x10 velocidad, +0x24 rumbo |
 | `0x0208955c` | validación de la fuente NFTR (`fontu16.NFTR`); no la sustituyas |
+| `0x021a54c0` | estado de pantalla: `0x10` jugando, `0x11` menú de pausa, `0x12` Game Over, `0x03` selección de dron y resultados (lo usa `galaxies::in_gameplay`). La rutina de entrada también se ejecuta en los menús. |
 
 ## Controles (frontend SDL, `frontend.conf` en `~/.config/dq9-remastered/`)
 - Stick izquierdo: movimiento a 360° (en los menús sigue funcionando como cruceta). Stick derecho: disparo a 360°. R3 alterna el modo lápiz de upstream.
@@ -59,7 +64,12 @@ cd port && .venv/bin/python -m unittest discover -s tests -p 'test_*.py'   # her
 - `touch_sticks=1` (por defecto en Android): mitad izquierda de la pantalla = joystick de movimiento, mitad derecha = joystick de disparo, centrados donde apoyas el dedo. `touch_stick_size=16` (% del lado corto).
 - El guion de entrada (`--input-script`, `--record-input`) admite columnas analógicas opcionales: `frame máscara x y mov_x mov_y apunt_x apunt_y` (milésimas).
 
-- Botones táctiles (con `touch_sticks=1`): A/B/X/Y en rombo arriba a la derecha, BOMB (= L, la bomba en DS) debajo y START arriba a la izquierda (`touch_button_layout`). El botón Atrás de Android es B.
+- Botones táctiles (con `touch_sticks=1`; los coloca `touch_button_layout`):
+  - Siempre: engranaje (ajustes) y START arriba a la izquierda.
+  - En los menús: rombo A/B/X/Y amplio en la franja derecha.
+  - Jugando: solo la bomba (= L), con icono, salvo con `touch_face_buttons_in_play=1`.
+  - El botón Atrás de Android es B, o cierra los ajustes.
+- Menú de ajustes (engranaje; pausa el juego): A/B/X/Y al jugar, bomba con los botones de volumen (`volume_keys_bomb`, por JNI con `GalaxiesActivity.setVolumeKeysBomb`), velocidad proporcional y recorrido de los joysticks. Se guarda al momento en `frontend.conf`.
 
 ## Android (APK arm64-v8a)
 ```sh
@@ -71,6 +81,6 @@ cd port && tools/android/build_apk.sh      # -> ../work/apk/GWGalaxies.apk (cont
 - En Android, por defecto: solo la pantalla superior, a pantalla completa y en horizontal. Al pasar a segundo plano se guarda la partida.
 - Cambio de contexto ARM64: `runtime/core/src/fiber_context_aarch64.S`.
 - **Verificar sin móvil:** los ejecutables de `build/android/arm64` son estáticos. `TMPDIR=… qemu-aarch64 build/android/arm64/runtime/core/dsr_core_tests` y `qemu-aarch64 build/android/arm64/game/galaxies_check ROM abi.ini guion.txt FOTOGRAMAS DIR LISTA` producen las mismas imágenes, bit a bit, que `build/game/game/galaxies_check` en x86.
-- Captura del aspecto en móvil: `SDL_VIDEODRIVER=dummy build/game/runtime/frontend/dsr_ui_screenshot_capture_test DIR [top.ppm]` → `DIR/touch/2400x1080.png`.
+- Captura del aspecto en móvil: `SDL_VIDEODRIVER=dummy build/game/runtime/frontend/dsr_ui_screenshot_capture_test DIR [top.ppm]` → `DIR/touch/{menu,play,settings}-2400x1080.png`.
 - El emulador de Android no se puede usar con aceleración hasta que el usuario esté en el grupo `kvm` (`sudo usermod -aG kvm ramn`).
 - Pendiente: la carpeta de datos interna sigue llamándose `dq9-remastered` (no se ve desde fuera); el rendimiento real en el móvil está sin medir.

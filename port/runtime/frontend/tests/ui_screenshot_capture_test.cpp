@@ -40,8 +40,10 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories(directory / "touch");
     if (!dsr::ui_detail::capture_launcher_screenshots(directory) ||
         !dsr::ui_detail::capture_debug_screenshots(directory) ||
-        !dsr::ui_detail::capture_touch_controls_screenshot(directory / "touch" / "2400x1080.png", top.data(), 2400, 1080) ||
-        !dsr::ui_detail::capture_touch_controls_screenshot(directory / "touch" / "1920x1080.png", top.data(), 1920, 1080)) {
+        !dsr::ui_detail::capture_touch_controls_screenshot(directory / "touch" / "play-2400x1080.png", top.data(), 2400, 1080, true) ||
+        !dsr::ui_detail::capture_touch_controls_screenshot(directory / "touch" / "menu-2400x1080.png", top.data(), 2400, 1080, false) ||
+        !dsr::ui_detail::capture_touch_controls_screenshot(directory / "touch" / "settings-2400x1080.png", top.data(), 2400, 1080, true, true) ||
+        !dsr::ui_detail::capture_touch_controls_screenshot(directory / "touch" / "play-1920x1080.png", top.data(), 1920, 1080, true)) {
         std::cerr << "failed to render one or more offscreen UI screenshots\n";
         return 1;
     }

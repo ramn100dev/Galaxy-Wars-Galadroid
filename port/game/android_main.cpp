@@ -8,6 +8,8 @@
 
 #include <SDL.h>
 
+#include "dsr/rt.h"
+
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -20,7 +22,19 @@ int dq9_main(int argc, char** argv);
 
 namespace {
 
-bool unpack_asset(const char* asset, const std::filesystem::path& target) {
+// Without a console a fatal guest error would just close the app: say why first.
+void show_fatal(const char* reason) {
+    char text[512];
+    std::snprintf(text, sizeof text,
+                  "El juego se ha detenido por un error del port:\n\n%s\n\n"
+                  "Anota este texto (y en qué parte del juego estabas) para corregirlo.",
+                  reason);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "GW Galaxies", text, nullptr);
+}
+
+// `always`: copy even when a file of the same size is there (small files whose content
+// can change between versions); otherwise the size decides (the 64 MB image).
+bool unpack_asset(const char* asset, const std::filesystem::path& target, bool always) {
     SDL_RWops* in = SDL_RWFromFile(asset, "rb");
     if (!in) {
         SDL_Log("galaxies: asset %s missing: %s", asset, SDL_GetError());
@@ -28,7 +42,7 @@ bool unpack_asset(const char* asset, const std::filesystem::path& target) {
     }
     const Sint64 size = SDL_RWsize(in);
     std::error_code error;
-    if (size >= 0 && std::filesystem::is_regular_file(target, error) &&
+    if (!always && size >= 0 && std::filesystem::is_regular_file(target, error) &&
         std::filesystem::file_size(target, error) == static_cast<std::uintmax_t>(size)) {
         SDL_RWclose(in);
         return true;
@@ -59,6 +73,7 @@ bool unpack_asset(const char* asset, const std::filesystem::path& target) {
 int main(int argc, char* argv[]) {
     (void)argc;
     (void)argv;
+    dsr::set_fatal_report(&show_fatal);
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
 
@@ -85,7 +100,7 @@ int main(int argc, char* argv[]) {
 
     const std::filesystem::path rom = base / "game" / "galaxies.nds";
     const std::filesystem::path abi = base / "game" / "abi.ini";
-    if (!unpack_asset("galaxies.nds", rom) || !unpack_asset("abi.ini", abi)) {
+    if (!unpack_asset("galaxies.nds", rom, false) || !unpack_asset("abi.ini", abi, true)) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Geometry Wars Galaxies",
                                  "The game data inside this APK could not be unpacked.", nullptr);
         return 1;

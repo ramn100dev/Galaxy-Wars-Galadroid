@@ -1582,6 +1582,7 @@ int main(int argc, char** argv) {
         }
         galaxies::set_analog_input(in);
         session.step(in);
+        if (frontend) frontend->set_gameplay_active(galaxies::in_gameplay());
         if (frontend_input.flush_save_requested) {
             frontend_input.flush_save_requested = false;
             session.flush_save();

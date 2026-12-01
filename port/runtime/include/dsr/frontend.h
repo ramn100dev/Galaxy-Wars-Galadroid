@@ -117,6 +117,8 @@ struct FrontendConfig {
     bool touch_sticks = false;
 #endif
     int touch_stick_size = 16; // full-deflection radius, percent of the window's shorter side
+    bool touch_face_buttons_in_play = false; // keep the A/B/X/Y diamond on screen during play
+    bool volume_keys_bomb = false;           // Android volume keys press L (the bomb) instead of the volume
     bool mouse_touch_enabled = true;
     // Optional hi-res 3D: integer scale (1 = native, off; 1-4) of the second 3D render the
     // host composes over the native top-screen frame. `gpu3d_scale_explicit` marks a value
@@ -232,6 +234,8 @@ public:
     virtual void diagnostics(FrontendDiagnostics&) const {}
     // Drawing is performed only by the frontend present stage.
     virtual void present(const std::uint32_t* top, const std::uint32_t* bottom) = 0;
+    // Title hook: true while the game is in play (not in a menu); touch layouts may differ.
+    virtual void set_gameplay_active(bool /*active*/) {}
     // Like present(), but each screen is (256*scale) x (192*scale) pixels; scale 1 is native.
     // The window layout is unchanged: the host scales each texture into the same rectangle.
     virtual void present_hires(const std::uint32_t* top, int top_scale,

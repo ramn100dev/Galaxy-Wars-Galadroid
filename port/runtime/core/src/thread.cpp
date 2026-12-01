@@ -40,6 +40,7 @@ const ThreadAbi& abi(Cpu* cpu) {
     std::fprintf(stderr, "[dsr] fatal: %s thread layer: %s (context 0x%08x)\n",
                  cpu->id == CpuId::Arm9 ? "ARM9" : "ARM7", what, ctx);
     std::fflush(nullptr);
+    report_fatal("%s thread layer: %s (context 0x%08x)", cpu->id == CpuId::Arm9 ? "ARM9" : "ARM7", what, ctx);
     std::abort();
 }
 
