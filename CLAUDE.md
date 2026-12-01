@@ -74,6 +74,17 @@ cd port && .venv/bin/python -m unittest discover -s tests -p 'test_*.py'   # her
   - El botón Atrás de Android es B, o cierra los ajustes.
 - Menú de ajustes (engranaje; pausa el juego): A/B/X/Y al jugar, bomba con los botones de volumen (`volume_keys_bomb`, por JNI con `GalaxiesActivity.setVolumeKeysBomb`), velocidad proporcional y recorrido de los joysticks. Se guarda al momento en `frontend.conf`.
 
+## Multijugador (inalámbrico DS por la red local)
+- El juego usa la biblioteca **WM de NitroSDK 4.0**: el ARM9 manda órdenes al ARM7 por PXI (etiqueta 10) y el ARM7 maneja la radio, que no está emulada. `game/wm_link.{h,cpp}` **sustituye al servicio WM del ARM7** (las órdenes ENABLE, POWER_ON, SET_P_PARAM, START_PARENT, START_SCAN, START_CONNECT, START_MP, SET_MP_DATA, DISCONNECT…) y lleva las balizas y los datos MP por **UDP (puerto 29610)**. Las balizas van por difusión (*broadcast*) y los datos a la otra copia directamente.
+- Se apoya en tres enganches genéricos del runtime: `Machine::set_arm9_pxi_hook`, `pxi_send_to_arm9` y `set_scanline_hook`.
+- El comportamiento copia los fuentes del ARM7 de NitroSDK 4.2 (`vendor/nitrosdk-ref/libraries/wm/src/ARM7`, sin versionar): mismos cambios de `WMStatus`, mismos registros de *callback* y mismo orden. Las respuestas pasan de una en una por `fifo7to9`; el indicador `0x027FFF96` bit 0 (`wm_callback_control`) dice si el ARM9 la ha procesado.
+- Offsets de las estructuras: `game/wm_layout.h`, generado con el volcado de diseño de clang para ARM (`-Xclang -fdump-record-layouts`). Comprobado contra el `WmInitCore`/`WmReceiveFifo` del juego (`WMi_SendCommand` en `0x02085d9c`).
+- MP: el anfitrión sondea una vez por fotograma (línea 260); el cliente responde al recibir. Los puertos secuenciales (8-15) llevan números por destino, confirmación acumulativa y reenvío. Los demás no se reintentan, como en la DS.
+- Trampa encontrada: el cliente necesita `status->pwrMgtMode = 1` o `WMi_StartMP` devuelve ILLEGAL_STATE y el juego se desconecta nada más unirse.
+- Probar dos copias en este equipo: `port/tools/galaxies/run_pair.sh NOMBRE FOTOGRAMAS DUMPS guion_host guion_invitado` (puertos 29610/29611 por localhost; `WM_EXTRA="loss=5"` simula pérdidas). Los guiones se crean con `port/tools/galaxies/make_script.py`. Menú: *Multi Player › Host Game › Co-op* (el anfitrión) y *Multi Player › Find Game › Join* (el invitado). Probado: el cooperativo se mantiene idéntico en las dos copias (puntuación y vidas) con un 5 % de pérdidas, y si el invitado desaparece el anfitrión muestra «Communication error».
+- Opciones: `--wm port=N`, `--wm peer=IP[:PUERTO]`, `--wm broadcast=0`, `--wm log=1`, `--wm off` (o `DSR_WM="k=v,..."`).
+- Android: permisos INTERNET y CHANGE_WIFI_MULTICAST_STATE; `GalaxiesActivity` mantiene un `MulticastLock` mientras la app está en primer plano. Los dos móviles tienen que estar en la misma wifi (sin "aislamiento de clientes") o uno con zona wifi para el otro.
+
 ## Android (APK arm64-v8a)
 ```sh
 cd port && tools/android/build_apk.sh      # -> ../work/apk/GWGalaxies.apk (contiene la ROM: solo uso personal)

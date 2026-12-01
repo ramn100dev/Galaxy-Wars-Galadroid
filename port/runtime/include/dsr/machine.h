@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include "dsr/abi_config.h"
 #include "dsr/cpu.h"
@@ -91,6 +92,19 @@ public:
     bool replace_function(CpuId id, std::int32_t module, std::uint32_t addr,
                          std::uint64_t expected_hash, GuestFn replacement,
                          GuestFn* previous = nullptr);
+
+    // Host-side IPC FIFO access, for components that stand in for guest code on
+    // the other CPU (e.g. a native ARM7 wireless service). A hook sees every word
+    // ARM9 sends with `tag` (PXI tag, bits 0-4) and returns true to consume it
+    // instead of queueing it for ARM7. pxi_send_to_arm9 queues a word for ARM9 as
+    // if ARM7 had written it (receive-not-empty IRQ included); false while full.
+    using PxiHook = std::function<bool(std::uint32_t word)>;
+    void set_arm9_pxi_hook(unsigned tag, PxiHook hook);
+    bool pxi_send_to_arm9(std::uint32_t word);
+    // Called at the start of every scanline (263 per frame) from the scheduler,
+    // between CPU slices: guest memory and IRQs may be touched from it.
+    using ScanlineHook = std::function<void(unsigned scanline)>;
+    void set_scanline_hook(ScanlineHook hook);
 
     Gpu2D& gpu2d();
 

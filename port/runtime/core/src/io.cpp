@@ -584,6 +584,7 @@ void Machine::Impl::io_write(CpuId id, std::uint32_t addr, std::uint32_t value, 
                          ci == 0 ? "ARM9" : "ARM7", ci == 0 ? "ARM7" : "ARM9", word & 0x1fu,
                          word >> 6, (word >> 5) & 1u);
         }
+        if (ci == 0 && arm9_pxi_hooks[word & 0x1fu] && arm9_pxi_hooks[word & 0x1fu](word)) return;
         const bool was_empty = ipc.fifo[ci ^ 1].empty();
         ipc.fifo[ci ^ 1].push_back(word);
         if (was_empty && (ipc.fifo_control[ci ^ 1] & 0x0400u)) set_irq(ci ^ 1, 18);

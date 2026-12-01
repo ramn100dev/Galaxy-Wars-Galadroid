@@ -32,7 +32,7 @@ target_link_libraries(dq9_perspective_guest_test PRIVATE dq9_gen_arm9 dq9_gen_ar
 add_test(NAME dq9_perspective_guest_test COMMAND dq9_perspective_guest_test)
 set_tests_properties(dq9_perspective_guest_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
 # SDL-free headless check of the core + twin-stick hook (e.g. an AArch64 build under qemu-user).
-add_executable(galaxies_check galaxies_check.cpp galaxies_controls.cpp)
+add_executable(galaxies_check galaxies_check.cpp galaxies_controls.cpp wm_link.cpp)
 target_link_libraries(galaxies_check PRIVATE dsr_session dsr_core dq9_gen_arm9 dq9_gen_arm7)
 if(NOT DQ9_BUILD_SDL)
   return()
@@ -42,12 +42,12 @@ find_package(Threads REQUIRED)
 if(ANDROID)
   # SDLActivity loads libmain.so and calls SDL_main (android_main.cpp), which
   # unpacks the bundled image and runs the same entry point as the desktop build.
-  add_library(dq9 SHARED main.cpp debug_tool.cpp debug_workflow_test.cpp galaxies_controls.cpp
+  add_library(dq9 SHARED main.cpp debug_tool.cpp debug_workflow_test.cpp galaxies_controls.cpp wm_link.cpp
               android_main.cpp)
   set_target_properties(dq9 PROPERTIES OUTPUT_NAME main)
   target_compile_definitions(dq9 PRIVATE DQ9_ENTRY_NAME=dq9_main)
 else()
-  add_executable(dq9 main.cpp debug_tool.cpp debug_workflow_test.cpp galaxies_controls.cpp)
+  add_executable(dq9 main.cpp debug_tool.cpp debug_workflow_test.cpp galaxies_controls.cpp wm_link.cpp)
 endif()
 if(WIN32)
   set_target_properties(dq9 PROPERTIES WIN32_EXECUTABLE TRUE)

@@ -1,5 +1,8 @@
 package port.gwgalaxies;
 
+import android.content.Context;
+import android.net.wifi.WifiManager;
+import android.os.Bundle;
 import android.view.KeyEvent;
 
 import org.libsdl.app.SDLActivity;
@@ -11,6 +14,38 @@ import org.libsdl.app.SDLActivity;
  */
 public class GalaxiesActivity extends SDLActivity {
     private static volatile boolean volumeKeysBomb = false;
+    private WifiManager.MulticastLock wirelessLock;
+
+    /**
+     * DS wireless play finds games by UDP broadcast; many phones drop broadcast
+     * packets for apps that do not hold a multicast lock. Held while the game is in
+     * the foreground only.
+     */
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        try {
+            WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wifi != null) {
+                wirelessLock = wifi.createMulticastLock("gw-galaxies-wireless");
+                wirelessLock.setReferenceCounted(false);
+            }
+        } catch (RuntimeException e) {
+            wirelessLock = null;
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (wirelessLock != null) wirelessLock.acquire();
+    }
+
+    @Override
+    protected void onPause() {
+        if (wirelessLock != null && wirelessLock.isHeld()) wirelessLock.release();
+        super.onPause();
+    }
 
     /** Called from native code whenever the setting changes and at start-up. */
     public static void setVolumeKeysBomb(boolean enabled) {

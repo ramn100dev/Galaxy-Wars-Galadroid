@@ -251,6 +251,8 @@ struct Machine::Impl {
     std::array<DmaState, 2 * 4> dmas{};
     bool gx_dma_active = false;
     IpcState ipc{};
+    std::array<Machine::PxiHook, 32> arm9_pxi_hooks{};
+    Machine::ScanlineHook scanline_hook{};
     WifiState wifi{};
     std::uint16_t wramcnt = 3;
     std::uint16_t exmemcnt = 0;   // ARM9 EXMEMCNT (bits 7-15 also seen by ARM7)

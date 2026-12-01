@@ -346,6 +346,21 @@ void Machine::run_frame() {
 }
 
 void Machine::run_ticks(std::uint64_t ticks) { impl_->run_ticks(ticks); }
+
+void Machine::set_arm9_pxi_hook(unsigned tag, PxiHook hook) {
+    impl_->arm9_pxi_hooks.at(tag & 0x1fu) = std::move(hook);
+}
+
+bool Machine::pxi_send_to_arm9(std::uint32_t word) {
+    auto& ipc = impl_->ipc;
+    if (ipc.fifo[0].size() >= 16) return false;
+    const bool was_empty = ipc.fifo[0].empty();
+    ipc.fifo[0].push_back(word);
+    if (was_empty && (ipc.fifo_control[0] & 0x0400u)) impl_->set_irq(0, 18);
+    return true;
+}
+
+void Machine::set_scanline_hook(ScanlineHook hook) { impl_->scanline_hook = std::move(hook); }
 Cpu& Machine::cpu(CpuId id) { return impl_->runtime(id).cpu; }
 const Cpu& Machine::cpu(CpuId id) const { return impl_->runtime(id).cpu; }
 std::uint8_t Machine::read8(CpuId id, std::uint32_t addr) { return static_cast<std::uint8_t>(impl_->read(id, addr, 8)); }

@@ -260,6 +260,7 @@ void Machine::Impl::process_line_start() {
         }
     }
     detail::process_render_boundary(scanline, gpu3d);
+    if (scanline_hook) scanline_hook(scanline);
     if (scanline < 192) {
         trigger_dma(0, 3);
         trigger_dma(1, 3);

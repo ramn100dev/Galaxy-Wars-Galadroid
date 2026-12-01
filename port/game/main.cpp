@@ -43,6 +43,7 @@
 #include "debug_workflow_test.h"
 #include "frame_spec.h"
 #include "galaxies_controls.h"
+#include "wm_link.h"
 
 namespace {
 using FrameIndex = std::int64_t;
@@ -89,6 +90,7 @@ struct Options {
     std::optional<std::string> backup_type; // overrides the abi config's [cartridge] backup_type
     int gpu3d_scale = 1; // optional hi-res 3D overlay scale, 1-4 (1 = off)
     bool gpu3d_scale_given = false;
+    wmlink::Options wireless; // DS wireless play over the local network (--wm KEY=VALUE, DSR_WM)
 };
 
 [[noreturn]] void usage(int code) {
@@ -113,6 +115,8 @@ struct Options {
         "Headless / automated runs:\n"
         "  --headless              no window or audio device (needs --frames or --pause-at-frame)\n"
         "  --frames N              stop after N frames; headless runs end with a one-line speed summary\n"
+        "  --wm KEY=VALUE          DS wireless play over the local network: port=N (UDP, default 29610),\n"
+        "                          peer=IP[:PORT] (extra target), broadcast=0, log=1, off. Also DSR_WM=k=v,...\n"
         "  --pause-at-frame N      replay through zero-based frame N without pacing/audio, then pause (stop\n"
         "                          when headless)\n"
         "  --rtc-epoch SECONDS / --rtc-timezone-offset MINUTES   freeze the clock to emulated time\n"
@@ -233,6 +237,11 @@ Options parse_args_unchecked(int argc, char** argv) {
             o.rtc_timezone_offset_minutes = static_cast<int>(offset);
         }
         else if (a == "--frames") o.frames = std::stoll(std::string(value()));
+        else if (a == "--wm") {
+            const std::string setting(value());
+            const auto eq = setting.find('=');
+            wmlink::apply_setting(o.wireless, setting.substr(0, eq), eq == std::string::npos ? "1" : setting.substr(eq + 1));
+        }
         else if (a == "--gpu3d-scale") {
             const long long n = std::stoll(std::string(value()));
             if (n < 1 || n > 4) usage(2);
@@ -705,6 +714,20 @@ int main(int argc, char** argv) {
     dsr::Machine& machine = session.machine();
     // Twin-stick controls; a no-op (with a notice) on any other image.
     galaxies::install_controls(machine);
+    // DS wireless (multiplayer) over UDP. DSR_WM="port=29611,peer=127.0.0.1:29610,log=1"
+    // adds settings, e.g. for two copies on one machine.
+    if (const char* env = std::getenv("DSR_WM")) {
+        std::string list = env;
+        for (std::size_t start = 0; start <= list.size();) {
+            const std::size_t end = std::min(list.find(',', start), list.size());
+            const std::string item = list.substr(start, end - start);
+            const auto eq = item.find('=');
+            if (!item.empty())
+                wmlink::apply_setting(opt.wireless, item.substr(0, eq), eq == std::string::npos ? "1" : item.substr(eq + 1));
+            start = end + 1;
+        }
+    }
+    const std::unique_ptr<wmlink::Link> wireless = wmlink::install(machine, opt.wireless);
     if (auto* card = machine.game_card()) {
         card->set_save_backup_limit(opt.save_backups);
         if (opt.restore_save) {
