@@ -40,7 +40,7 @@ cd port && .venv/bin/python -m unittest discover -s tests -p 'test_*.py'   # her
 - Para encontrar qué escribe en una dirección: `DSR_WATCH=0x0231cf84:0x24` (sale en stderr como `[dsr-watch] ... pc=...`).
 - El código generado no se edita a mano: se regenera con el recompilador (unos 25 s):
   `.venv/bin/python -m recomp --manifest build/gen/arm9.manifest.json --out build/gen/arm9 --extra-entries title/extra_entries_arm9.txt` (y lo mismo con `arm7.manifest.json` → `build/gen/arm7`).
-- **Guardado:** el chip es una **EEPROM de 64 KB**. `build/gen/abi.ini` lleva `[cartridge] backup_type = eeprom64k`; al regenerarlo con `tools/build_port.py`, pasa `--backup-type eeprom64k`. Con flash (el automático) el juego dice *"Unable to save game data"*.
+- **Guardado:** el chip es una **EEPROM de 64 KB**. `build/gen/abi.ini` lleva `[cartridge] backup_type = eeprom64k` (es el valor por defecto de `tools/build_port.py` en este fork). Con flash (el automático) el juego dice *"Unable to save game data"*.
 - **Los cierres por `no recompiled ARM9 entry`** son fallos del recompilador (`recomp/emitter.py`), no del juego. Corregidos hasta ahora, con su test: tablas de saltos `add pc, pc, rX, lsl #2` cuyas entradas vacías son `bx lr` o `pop {…, pc}` (antes solo contaba los `b`), y `blx lr` (escribía `lr` antes de leer el destino). Para buscar más: comparar el `cmp` de cada tabla con los `case` generados (las 116 tablas del ARM9 cuadran) y jugar Retro Evolved durante mucho rato.
 - Si el runtime aborta, `dsr::set_fatal_report` recibe antes el motivo (Android lo muestra en pantalla).
 
