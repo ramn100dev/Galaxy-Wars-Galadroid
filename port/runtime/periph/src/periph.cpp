@@ -1131,6 +1131,7 @@ struct GameCard::Impl {
                     if (!backup_is_protected(index) && backup_[index] != 0xff) {
                         backup_[index] = 0xff;
                         save_dirty_ = true;
+                        ++save_generation_;
                     }
                 }
                 backup_wel_ = false;
@@ -1155,6 +1156,7 @@ struct GameCard::Impl {
                 if (!backup_is_protected(index) && backup_[index] != backup_write_bytes_[i]) {
                     backup_[index] = backup_write_bytes_[i];
                     save_dirty_ = true;
+                    ++save_generation_;
                 }
             }
             backup_wel_ = false;
@@ -1175,6 +1177,7 @@ struct GameCard::Impl {
                     backup_[index] != backup_write_bytes_[i]) {
                     backup_[index] = backup_write_bytes_[i];
                     save_dirty_ = true;
+                    ++save_generation_;
                 }
             }
         } else if (command == 0x0a) {
@@ -1194,6 +1197,7 @@ struct GameCard::Impl {
                 if (backup_[index] != new_page[i]) {
                     backup_[index] = new_page[i];
                     save_dirty_ = true;
+                    ++save_generation_;
                 }
             }
         }
@@ -1230,6 +1234,7 @@ struct GameCard::Impl {
                         if (!backup_is_protected(i) && backup_[i] != 0xff) {
                             backup_[i] = 0xff;
                             save_dirty_ = true;
+                            ++save_generation_;
                         }
                     }
                 }
@@ -1304,6 +1309,7 @@ struct GameCard::Impl {
     BackupType backup_type_ = BackupType::Flash512K;
     std::vector<std::uint8_t> backup_;
     bool save_dirty_ = false;
+    std::uint64_t save_generation_ = 0; // bumped by every guest change to backup memory
     bool save_failure_reported_ = false;
     SaveWriteStatus save_write_status_ = SaveWriteStatus::Idle;
     std::size_t save_backup_limit_ = 5;
@@ -1490,6 +1496,8 @@ void GameCard::read_rom(std::uint32_t offset, void* dst, std::uint32_t size) con
 std::uint32_t GameCard::chip_id() const { return kCardChipId; }
 std::uint64_t GameCard::rom_size() const { return impl_->rom_size_; }
 bool GameCard::chip_mismatch_suspected() const { return impl_->chip_mismatch_hinted_; }
+
+std::uint64_t GameCard::save_generation() const { return impl_->save_generation_; }
 
 GameCard::SaveWriteStatus GameCard::save_write_status() const { return impl_->save_write_status_; }
 

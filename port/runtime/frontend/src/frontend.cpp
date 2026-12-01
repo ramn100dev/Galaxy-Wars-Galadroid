@@ -1581,7 +1581,7 @@ private:
         if (fast_forward_active_)
             draw_notice("FAST-FORWARD >>", true, ui_detail::UiColor{128, 216, 255, 255});
         if (save_status)
-            draw_notice(save_failed_ ? "SAVE FAILED (WILL RETRY)" : "SAVED", false,
+            draw_notice(save_failed_ ? "NO SE PUDO GUARDAR (SE REINTENTARA)" : "PARTIDA GUARDADA", false,
                         save_failed_ ? ui_detail::UiColor{255, 146, 146, 255} : white, true);
     }
     void toggle_fullscreen() {

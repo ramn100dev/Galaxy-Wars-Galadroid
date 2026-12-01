@@ -117,6 +117,10 @@ public:
     // Informational only; never changes the chip, write-enable latch or save contents.
     bool chip_mismatch_suspected() const;
 
+    // Count of guest writes that changed backup memory (not reset by flushes): lets a host
+    // flush when the game finishes saving instead of on a timer.
+    std::uint64_t save_generation() const;
+
     struct Impl;
 
 private:

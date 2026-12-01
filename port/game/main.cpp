@@ -1074,6 +1074,10 @@ int main(int argc, char** argv) {
     FrameIndex frame = 0;
     bool chip_hint_shown = false; // one on-screen notice per run if the backup chip looks wrong
     dsr::GameCard::SaveWriteStatus last_save_status = dsr::GameCard::SaveWriteStatus::Idle;
+    constexpr std::int64_t kSaveSettleFrames = 30;      // half a second without backup writes
+    constexpr FrameIndex kSaveNoticeAfterFrame = 900;   // boot-time writes (a new save's format) stay quiet
+    std::uint64_t seen_save_generation = 0;
+    std::int64_t save_settle_frame = -1;
     enum class WorkflowPhase {
         WaitReplayPause, WaitReplayLiveInput, WaitForPause, WaitPaused, WaitMenuOpen,
         WaitMenuDispatch, WaitAnnotation, WaitText, WaitBundle,
@@ -1593,14 +1597,31 @@ int main(int argc, char** argv) {
                 frontend->show_message("SAVE CHIP WRONG? TRY EEPROM 64 KB (LAUNCHER)", 12000);
             }
         }
-        if (autosave_every > 0 && (frame + 1) % autosave_every == 0) {
+        // The game writes its save in a burst (profile created, level finished...): once the backup
+        // memory has been quiet for a moment, write the file and say so, as the game's own "saving"
+        // finishes. The periodic autosave stays as a silent safety net (it only reports failures).
+        bool flush_now = false, announce = false;
+        if (const dsr::GameCard* card = machine.game_card(); card && autosave_every > 0) {
+            const std::uint64_t generation = card->save_generation();
+            if (generation != seen_save_generation) {
+                seen_save_generation = generation;
+                save_settle_frame = static_cast<std::int64_t>(frame) + kSaveSettleFrames;
+            } else if (save_settle_frame >= 0 && static_cast<std::int64_t>(frame) >= save_settle_frame) {
+                save_settle_frame = -1;
+                flush_now = announce = true;
+            }
+        }
+        if (autosave_every > 0 && (frame + 1) % autosave_every == 0) flush_now = true;
+        if (flush_now) {
             session.flush_save();
             const auto* card = machine.game_card();
             const auto status = card ? card->save_write_status() : dsr::GameCard::SaveWriteStatus::Idle;
-            if (frontend && status != last_save_status) {
-                if (status != dsr::GameCard::SaveWriteStatus::Idle)
-                    frontend->show_save_status(status == dsr::GameCard::SaveWriteStatus::Saved);
-            }
+            if (announce && status == dsr::GameCard::SaveWriteStatus::Saved)
+                std::fprintf(stderr, "[dsr] game save written (frame %llu)\n", static_cast<unsigned long long>(frame));
+            if (frontend && status != dsr::GameCard::SaveWriteStatus::Idle &&
+                ((announce && frame >= kSaveNoticeAfterFrame) || status == dsr::GameCard::SaveWriteStatus::Failed ||
+                 (last_save_status == dsr::GameCard::SaveWriteStatus::Failed && status == dsr::GameCard::SaveWriteStatus::Saved)))
+                frontend->show_save_status(status == dsr::GameCard::SaveWriteStatus::Saved);
             last_save_status = status;
         }
         if (opt.debug_workflow_selftest && workflow_expect_live_input) {
