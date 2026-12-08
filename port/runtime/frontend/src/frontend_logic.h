@@ -92,6 +92,7 @@ public:
     const std::vector<Button>& buttons() const { return buttons_; }
     std::uint16_t buttons_held() const;
     bool button_held(std::size_t index) const;
+    bool on_button(float x, float y) const { return button_at(x, y) >= 0; }
     // True once after a finger lands on the Settings button.
     bool take_settings_tap();
     struct Stick {
@@ -126,9 +127,16 @@ private:
 // On-screen buttons for a landscape window, in the side bands beside the 4:3 image
 // (sized from the window height). Always: Settings and START top-left. In menus: a
 // widely spaced A/B/X/Y diamond in the right band. In play: the bomb (L) in the right
-// band, plus the diamond only when `face_buttons_in_play`.
-std::vector<TouchSticks::Button> touch_button_layout(int width, int height, bool gameplay,
+// band, the R button above it when the mode picks targets with R, and the diamond only
+// when `face_buttons_in_play`. Playing on the touch screen: only Settings and START.
+std::vector<TouchSticks::Button> touch_button_layout(int width, int height, const PlayContext& play,
                                                      bool face_buttons_in_play = false);
+inline std::vector<TouchSticks::Button> touch_button_layout(int width, int height, bool gameplay,
+                                                            bool face_buttons_in_play = false) {
+    PlayContext play;
+    play.gameplay = gameplay;
+    return touch_button_layout(width, height, play, face_buttons_in_play);
+}
 // D-pad bits that a stick vector stands for in 8-way menus (threshold per axis).
 std::uint16_t dpad_from_vector(const StickVector& stick, float threshold = 0.5f);
 

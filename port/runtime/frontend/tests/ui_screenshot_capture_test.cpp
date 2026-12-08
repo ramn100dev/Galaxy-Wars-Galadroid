@@ -31,19 +31,25 @@ std::vector<std::uint32_t> top_frame(const char* ppm_path) {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 2 && argc != 3) {
-        std::cerr << "usage: ui_screenshot_capture_test OUTPUT_DIR [TOP_SCREEN.ppm]\n";
+    if (argc < 2 || argc > 4) {
+        std::cerr << "usage: ui_screenshot_capture_test OUTPUT_DIR [TOP_SCREEN.ppm [BOTTOM_SCREEN.ppm]]\n";
         return 2;
     }
     const std::filesystem::path directory(argv[1]);
-    const auto top = top_frame(argc == 3 ? argv[2] : nullptr);
+    const auto top = top_frame(argc >= 3 ? argv[2] : nullptr);
+    const auto bottom = top_frame(argc == 4 ? argv[3] : nullptr);
+    dsr::PlayContext targets, touch_screen;
+    targets.gameplay = targets.target_button = true;
+    touch_screen.gameplay = touch_screen.touch_screen_play = true;
     std::filesystem::create_directories(directory / "touch");
     if (!dsr::ui_detail::capture_launcher_screenshots(directory) ||
         !dsr::ui_detail::capture_debug_screenshots(directory) ||
         !dsr::ui_detail::capture_touch_controls_screenshot(directory / "touch" / "play-2400x1080.png", top.data(), 2400, 1080, true) ||
         !dsr::ui_detail::capture_touch_controls_screenshot(directory / "touch" / "menu-2400x1080.png", top.data(), 2400, 1080, false) ||
         !dsr::ui_detail::capture_touch_controls_screenshot(directory / "touch" / "settings-2400x1080.png", top.data(), 2400, 1080, true, true) ||
-        !dsr::ui_detail::capture_touch_controls_screenshot(directory / "touch" / "play-1920x1080.png", top.data(), 1920, 1080, true)) {
+        !dsr::ui_detail::capture_touch_controls_screenshot(directory / "touch" / "play-1920x1080.png", top.data(), 1920, 1080, true) ||
+        !dsr::ui_detail::capture_touch_controls_screenshot(directory / "touch" / "play-target-2400x1080.png", top.data(), bottom.data(), 2400, 1080, targets) ||
+        !dsr::ui_detail::capture_touch_controls_screenshot(directory / "touch" / "touch-screen-2400x1080.png", top.data(), bottom.data(), 2400, 1080, touch_screen)) {
         std::cerr << "failed to render one or more offscreen UI screenshots\n";
         return 1;
     }

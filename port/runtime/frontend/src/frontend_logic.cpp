@@ -495,8 +495,9 @@ void TouchSticks::clear() {
     settings_tapped_ = false;
 }
 
-std::vector<TouchSticks::Button> touch_button_layout(int width, int height, bool gameplay,
+std::vector<TouchSticks::Button> touch_button_layout(int width, int height, const PlayContext& play,
                                                      bool face_buttons_in_play) {
+    const bool gameplay = play.gameplay;
     using Kind = TouchSticks::Button::Kind;
     const float w = static_cast<float>(width), h = static_cast<float>(height);
     // Side band beside the 4:3 image; on squarer screens the controls overlap its edge.
@@ -506,6 +507,7 @@ std::vector<TouchSticks::Button> touch_button_layout(int width, int height, bool
     const float corner = h * 0.055f;
     buttons.push_back({Kind::Settings, 0, corner * 1.5f, corner * 1.5f, corner, "", 0x10000});
     buttons.push_back({Kind::Ds, kBtnStart, corner * 1.5f + h * 0.17f, corner * 1.5f, h * 0.06f, "START", kBtnStart});
+    if (gameplay && play.touch_screen_play) return buttons; // the rest of the screen is the stylus's
     const bool face = !gameplay || face_buttons_in_play;
     const auto diamond = [&](float cy) {
         // Neighbours sit ~1.9 radii apart edge to edge: no overlap, still one thumb's reach.
@@ -522,9 +524,11 @@ std::vector<TouchSticks::Button> touch_button_layout(int width, int height, bool
     } else if (face) {
         diamond(h * 0.30f);
         buttons.push_back({Kind::Bomb, kBtnL, right, h * 0.66f, h * 0.085f, "", kBtnL});
+        if (play.target_button) buttons.push_back({Kind::Ds, kBtnR, right, h * 0.89f, h * 0.065f, "R", kBtnR});
     } else {
-        // High in the band, away from where the aiming thumb rests.
-        buttons.push_back({Kind::Bomb, kBtnL, right, h * 0.36f, h * 0.095f, "", kBtnL});
+        // High in the band, away from where the aiming thumb rests; R (next target) above it.
+        buttons.push_back({Kind::Bomb, kBtnL, right, h * (play.target_button ? 0.40f : 0.36f), h * 0.095f, "", kBtnL});
+        if (play.target_button) buttons.push_back({Kind::Ds, kBtnR, right, h * 0.155f, h * 0.075f, "R", kBtnR});
     }
     return buttons;
 }

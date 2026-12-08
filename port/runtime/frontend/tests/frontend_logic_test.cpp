@@ -478,7 +478,13 @@ int main() {
         const auto menu = touch_button_layout(2400, 1080, false);
         const auto play = touch_button_layout(2400, 1080, true);
         const auto play_face = touch_button_layout(2400, 1080, true, true);
-        for (const auto* layout : {&menu, &play, &play_face}) {
+        dsr::PlayContext targets, touch_screen;
+        targets.gameplay = targets.target_button = true;
+        touch_screen.gameplay = touch_screen.touch_screen_play = true;
+        const auto play_target = touch_button_layout(2400, 1080, targets);
+        const auto play_target_face = touch_button_layout(2400, 1080, targets, true);
+        const auto play_touch_screen = touch_button_layout(2400, 1080, touch_screen);
+        for (const auto* layout : {&menu, &play, &play_face, &play_target, &play_target_face, &play_touch_screen}) {
             for (std::size_t i = 0; i < layout->size(); ++i) {
                 const auto& button = (*layout)[i];
                 // Beside the centred 4:3 image (1440 px wide) of a 20:9 phone, fully on screen.
@@ -504,6 +510,11 @@ int main() {
         for (const auto* layout : {&menu, &play}) {
             assert(has(*layout, Kind::Ds, kBtnStart) && has(*layout, Kind::Settings, 0));
         }
+        // Target modes add R next to the bomb; playing on the touch screen leaves only START + settings.
+        assert(has(play_target, Kind::Ds, kBtnR) && has(play_target, Kind::Bomb, kBtnL) && !has(play, Kind::Ds, kBtnR));
+        assert(has(play_target_face, Kind::Ds, kBtnR) && has(play_target_face, Kind::Ds, kBtnA));
+        assert(play_touch_screen.size() == 2 && has(play_touch_screen, Kind::Ds, kBtnStart) &&
+               has(play_touch_screen, Kind::Settings, 0));
         sticks.set_buttons(menu);
         const auto a = find(menu, kBtnA);
         const auto b = find(menu, kBtnB);

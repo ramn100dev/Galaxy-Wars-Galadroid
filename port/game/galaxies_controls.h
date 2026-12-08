@@ -30,4 +30,9 @@ void set_analog_input(const dsr::InputState& input);
 // menu, Game Over or the results screen), from the game's own screen state.
 bool in_gameplay();
 
+// The on-screen controls this moment calls for: play or menu, the R (next target) button
+// in Simultaneous, and touch-screen play for the Versus guest (`wireless_guest`: this
+// console joined someone else's game), who places enemies with the stylus.
+dsr::PlayContext play_context(bool wireless_guest);
+
 } // namespace galaxies

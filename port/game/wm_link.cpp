@@ -9,6 +9,7 @@
 #include <dsr/machine.h>
 
 #include <algorithm>
+#include <chrono>
 #include <array>
 #include <cstdarg>
 #include <cstdio>
@@ -25,6 +26,7 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -38,6 +40,8 @@ void apply_setting(Options& options, const std::string& key, const std::string& 
     else if (key == "broadcast") options.broadcast = value != "0";
     else if (key == "log") options.log = value != "0";
     else if (key == "loss") options.loss_percent = static_cast<unsigned>(std::stoul(value));
+    else if (key == "delay") options.delay_ms = std::stod(value);
+    else if (key == "jitter") options.jitter_ms = std::stod(value);
 }
 
 #if defined(_WIN32)
@@ -51,6 +55,7 @@ using u16 = std::uint16_t;
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
 using Mac = std::array<u8, 6>;
+using Clock = std::chrono::steady_clock;
 namespace L = layout;
 
 constexpr unsigned kTagWm = 10;
@@ -64,6 +69,15 @@ constexpr u32 kParentListLines = 180 * kLinesPerFrame; // forget parents not hea
 constexpr u32 kLinkTimeoutLines = 180 * kLinesPerFrame;
 constexpr u32 kAssocRetryLines = 15 * kLinesPerFrame;
 constexpr u32 kAssocGiveUpLines = 180 * kLinesPerFrame;
+// On a DS the parent's poll and the children's replies cross the air within the
+// same frame, and games count on it: data that turns up a frame late leaves the
+// two consoles simulating different games. So at the exchange line each side
+// waits for the other (the parent for the replies, a child for the poll), the
+// way a DS child's frame is locked to its parent's. Lost datagrams are resent
+// while waiting; a peer that stays silent stops the waiting until it is heard again.
+constexpr auto kExchangeWait = std::chrono::milliseconds(250);
+constexpr auto kExchangeResend = std::chrono::milliseconds(20);
+constexpr int kMissesBeforeFreeRun = 2;
 
 enum Api : u16 {
     kInitialize = 0, kReset, kEnd, kEnable, kDisable, kPowerOn, kPowerOff, kSetPParam, kStartParent,
@@ -127,12 +141,18 @@ struct Udp {
     u64 bcast_refresh_line = 0;
     bool broadcast = true;
     unsigned loss = 0;
+    // Testing: hold datagrams back `delay` ms plus up to `jitter` ms (wall clock, like a real network).
+    std::chrono::microseconds delay{0}, jitter{0};
     mutable std::minstd_rand drop{12345};
+    struct Held { Clock::time_point due; sockaddr_in to; std::vector<u8> data; };
+    mutable std::deque<Held> held;
 
     bool open(const Options& o) {
         port = o.port;
         broadcast = o.broadcast;
         loss = o.loss_percent;
+        delay = std::chrono::microseconds(static_cast<long long>(o.delay_ms * 1000.0));
+        jitter = std::chrono::microseconds(static_cast<long long>(o.jitter_ms * 1000.0));
         fd = ::socket(AF_INET, SOCK_DGRAM, 0);
         if (fd < 0) return false;
         int one = 1;
@@ -182,7 +202,21 @@ struct Udp {
     }
     void send_to(const sockaddr_in& a, const std::vector<u8>& data) const {
         if (loss && drop() % 100 < loss) return;
+        if (delay.count() || jitter.count()) {
+            // Datagrams may overtake each other with jitter, as on a real network.
+            const auto extra = std::chrono::microseconds(jitter.count() ? drop() % (jitter.count() + 1) : 0);
+            held.push_back({Clock::now() + delay + extra, a, data});
+            return;
+        }
         ::sendto(fd, data.data(), data.size(), 0, reinterpret_cast<const sockaddr*>(&a), sizeof a);
+    }
+    void release_held() {
+        const auto now = Clock::now();
+        for (auto it = held.begin(); it != held.end();) {
+            if (it->due > now) { ++it; continue; }
+            ::sendto(fd, it->data.data(), it->data.size(), 0, reinterpret_cast<const sockaddr*>(&it->to), sizeof it->to);
+            it = held.erase(it);
+        }
     }
     void announce(const std::vector<u8>& data) const {
         for (const auto& a : bcast) send_to(a, data);
@@ -223,6 +257,7 @@ struct ChildLink {
     Mac mac{};
     sockaddr_in addr{};
     u64 heard = 0;
+    std::vector<u8> poll;     // this cycle's poll datagram, resent until answered
     bool replied = false;     // for the open cycle
     u16 reply_header = 0;
     std::vector<u8> reply;
@@ -266,6 +301,10 @@ public:
         case kScan: return "searching";
         default: return status_ ? "on" : "off";
         }
+    }
+    bool joined() const override {
+        const u16 s = state();
+        return s == kChild || s == kMpChild;
     }
 
 private:
@@ -337,6 +376,7 @@ private:
     // ---- per scanline ----
     void on_line(unsigned scanline) {
         ++line_;
+        if (!udp_.held.empty()) udp_.release_held();
         while (!requests_.empty() && requests_.front().due <= line_ && callbacks_.size() < 64) {
             const u32 addr = requests_.front().addr;
             requests_.pop_front();
@@ -349,7 +389,87 @@ private:
         flush_pending_mp();
         if (!status_) return;
         tick_timers();
-        if (scanline == kParentMpLine && state() == kMpParent) parent_cycle();
+        if (scanline == kParentMpLine) {
+            if (state() == kMpParent) {
+                parent_cycle();
+                wait_for_replies();
+            } else if (state() == kMpChild) {
+                wait_for_poll();
+            }
+        }
+        if (cycle_open_ && callbacks_.empty() && all_replied()) finish_parent_cycle();
+    }
+
+    // Sleeps until a datagram may be waiting (or a held test datagram is due), at most until `until`.
+    void wait_socket(Clock::time_point until) {
+        if (!udp_.held.empty()) {
+            for (const auto& h : udp_.held) until = std::min(until, h.due);
+        }
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now()).count();
+        pollfd p{udp_.fd, POLLIN, 0};
+        ::poll(&p, 1, static_cast<int>(std::clamp<long long>(left + 1, 0, 1000)));
+        if (!udp_.held.empty()) udp_.release_held();
+    }
+
+    bool all_replied() const {
+        for (u16 aid = 1; aid < 16; ++aid)
+            if ((polled_ & (1u << aid)) && children_[aid].used && !children_[aid].replied) return false;
+        return true;
+    }
+
+    void wait_for_replies() {
+        if (!cycle_open_ || parent_misses_ >= kMissesBeforeFreeRun) return;
+        const auto start = Clock::now();
+        auto resend = start + kExchangeResend;
+        while (state() == kMpParent && cycle_open_ && !all_replied()) {
+            const auto now = Clock::now();
+            if (now - start >= kExchangeWait) {
+                ++parent_misses_;
+                log("exchange %u: no reply within %lld ms", cycle_, static_cast<long long>(kExchangeWait.count()));
+                return;
+            }
+            if (now >= resend) {
+                resend = now + kExchangeResend;
+                for (u16 aid = 1; aid < 16; ++aid) {
+                    const ChildLink& c = children_[aid];
+                    if ((polled_ & (1u << aid)) && c.used && !c.replied && !c.poll.empty()) udp_.send_to(c.addr, c.poll);
+                }
+            }
+            wait_socket(std::min(resend, start + kExchangeWait));
+            poll_network();
+        }
+        note_stall(Clock::now() - start);
+    }
+
+    void wait_for_poll() {
+        if (seen_cycle_ != waited_cycle_) {  // this frame's poll is already in
+            waited_cycle_ = seen_cycle_;
+            return;
+        }
+        if (child_misses_ >= kMissesBeforeFreeRun) return;
+        const auto start = Clock::now();
+        while (state() == kMpChild && seen_cycle_ == waited_cycle_) {
+            if (Clock::now() - start >= kExchangeWait) {
+                ++child_misses_;
+                log("no poll within %lld ms", static_cast<long long>(kExchangeWait.count()));
+                return;
+            }
+            wait_socket(start + kExchangeWait);
+            poll_network();
+        }
+        waited_cycle_ = seen_cycle_;
+        note_stall(Clock::now() - start);
+    }
+
+    // Longest wait for the other console over the last second, for the log.
+    void note_stall(Clock::duration d) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(d).count();
+        stall_max_ms_ = std::max<long long>(stall_max_ms_, ms);
+        if (++stall_frames_ >= 60) {
+            if (stall_max_ms_ >= 8) log("longest exchange wait in the last second: %lld ms", stall_max_ms_);
+            stall_frames_ = 0;
+            stall_max_ms_ = 0;
+        }
     }
 
     void tick_timers() {
@@ -682,6 +802,7 @@ private:
         st16(L::Status::mp_readyBitmap, static_cast<u16>(st16(L::Status::mp_readyBitmap) & ~(1u << aid)));
         write_bytes(status_ + L::Status::childMacAddress + 6u * (aid - 1u), from.data(), 6);
         send_seq_[aid].fill(0);
+        parent_misses_ = 0;
         send_assoc_ok(addr, aid);
         Record r = record(kStartParent, kSuccess);
         r.put16(L::StartParentCallback::state, kConnected);
@@ -962,6 +1083,9 @@ private:
         parent_recv_seq_.fill(kNoSeq);
         send_seq_[0].fill(0);
         last_frame_cycle_ = 0;
+        last_reply_.clear();
+        seen_cycle_ = waited_cycle_ = 0;
+        child_misses_ = 0;
         Record r = record(kStartConnect, kSuccess);
         r.put16(L::StartConnectCallback::state, kConnected);
         r.put16(L::StartConnectCallback::aid, aid);
@@ -1304,6 +1428,7 @@ private:
             w.u16_(header);
             w.u16_(static_cast<u16>(frame.size()));
             w.bytes(frame.data(), frame.size());
+            c.poll = w.b;
             udp_.send_to(c.addr, w.b);
         }
         polled_ = polled;
@@ -1326,6 +1451,7 @@ private:
         reap();
         if (!cycle_open_ || cycle != cycle_ || c.replied) return;
         c.replied = true;
+        parent_misses_ = 0;
         c.reply_header = header;
         c.reply.assign(data, data + len);
         bool all = true;
@@ -1401,7 +1527,12 @@ private:
             aid != my_aid())
             return;
         parent_heard_ = line_;
-        if (s != kMpChild || cycle <= last_frame_cycle_) return;
+        if (s != kMpChild) return;
+        if (cycle == last_frame_cycle_ && !last_reply_.empty()) {
+            udp_.send_to(parent_.addr, last_reply_);  // our reply went missing: the parent asks again
+            return;
+        }
+        if (cycle < last_frame_cycle_) return;
         last_frame_cycle_ = cycle;
         apply_acks(0, acks);
         reap();
@@ -1438,6 +1569,7 @@ private:
         w.u16_(reply_header);
         w.u16_(static_cast<u16>(reply.size()));
         w.bytes(reply.data(), reply.size());
+        last_reply_ = w.b;
         udp_.send_to(parent_.addr, w.b);
         settle_unsequenced(1);
         reap();
@@ -1487,6 +1619,7 @@ private:
             case kMsgAssocNg: on_assoc_ng(mac, rd); break;
             case kMsgDeauth: on_deauth(mac, rd); break;
             case kMsgMp:
+                note_poll(mac, rd);
                 // A poll writes the next receive buffer: only once ARM9 has taken the
                 // previous callbacks (two buffers alternate, as in the SDK).
                 if (!callbacks_.empty()) { pending_mp_.assign(buf, buf + n); pending_from_ = mac; continue; }
@@ -1495,6 +1628,17 @@ private:
             case kMsgReply: on_reply(mac, rd); break;
             default: break;
             }
+        }
+    }
+
+    // A child counts each new poll from its parent as it arrives (processed now or later).
+    void note_poll(const Mac& from, Reader rd) {
+        const u32 session = rd.u32_();
+        const u32 cycle = rd.u32_();
+        if (!rd.ok || state() != kMpChild || from != parent_.mac || session != parent_.session) return;
+        if (cycle > seen_cycle_) {
+            seen_cycle_ = cycle;
+            child_misses_ = 0;
         }
     }
 
@@ -1529,6 +1673,9 @@ private:
     u32 cycle_ = 0;
     bool cycle_open_ = false;
     u16 polled_ = 0;
+    int parent_misses_ = 0;
+    int stall_frames_ = 0;
+    long long stall_max_ms_ = 0;
     // child
     std::vector<KnownParent> parents_;
     KnownParent parent_;
@@ -1537,6 +1684,9 @@ private:
     u64 assoc_retry_ = 0, assoc_give_up_ = 0, parent_heard_ = 0;
     std::array<u16, 8> parent_recv_seq_{};
     u32 last_frame_cycle_ = 0;
+    std::vector<u8> last_reply_;
+    u32 seen_cycle_ = 0, waited_cycle_ = 0;
+    int child_misses_ = 0;
     std::vector<u8> pending_mp_;
     Mac pending_from_{};
     // scan

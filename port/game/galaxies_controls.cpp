@@ -30,6 +30,11 @@
 //                  info: LAMBDA "Locked / To unlock connect to Wii Game") and
 //                  the check at 0x020cc130 (entering LAMBDA) only check it. The port sets it,
 //                  so LAMBDA is open without the Wii.
+//   0x021a9a3c     ([0x021a8c8c + 0xdb0]) mode of the game being played: 0 Retro
+//                  Evolved, 1 Galaxies, 4 Simultaneous, 5 Co-op, 6 Versus; 9 in the
+//                  menus. 0x0206f440 indexes the level table with it. In Simultaneous
+//                  R cycles the target enemy (L stays the bomb); in Versus the guest
+//                  has no ship and drags enemies onto the arena on the touch screen.
 namespace galaxies {
 namespace {
 
@@ -40,6 +45,9 @@ constexpr std::uint32_t kAimVector = 0x021a8d68u;
 constexpr std::uint32_t kScreenState = 0x021a54c0u;
 constexpr std::uint32_t kStateInPlay = 0x10u;
 constexpr std::uint32_t kWiiLinked = 0x021a9b54u + 0x68u;
+constexpr std::uint32_t kGameMode = 0x021a8c8cu + 0xdb0u;
+constexpr std::uint32_t kModeSimultaneous = 4u;
+constexpr std::uint32_t kModeVersus = 6u;
 // Smallest move length the ship still thrusts with (see above), plus a margin.
 constexpr float kMinThrust = 0.46f;
 
@@ -102,6 +110,16 @@ InstallResult install_controls(dsr::Machine& machine) {
 
 bool in_gameplay() {
     return g_machine && g_machine->read32(dsr::CpuId::Arm9, kScreenState) == kStateInPlay;
+}
+
+dsr::PlayContext play_context(bool wireless_guest) {
+    dsr::PlayContext context;
+    context.gameplay = in_gameplay();
+    if (!context.gameplay) return context;
+    const std::uint32_t mode = g_machine->read32(dsr::CpuId::Arm9, kGameMode);
+    context.target_button = mode == kModeSimultaneous;
+    context.touch_screen_play = mode == kModeVersus && wireless_guest;
+    return context;
 }
 
 void set_analog_input(const dsr::InputState& input) {

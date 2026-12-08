@@ -197,7 +197,22 @@ public:
         }
         return true;
     }
-    void set_gameplay_active(bool active) override { gameplay_active_ = active; }
+    void set_play_context(const PlayContext& context) override {
+        if (context == play_) return;
+        const bool was_touch_screen = touch_screen_play();
+        play_ = context;
+        if (touch_screen_play() != was_touch_screen) {
+            // Switching between the sticks and the stylus: nothing held carries over.
+            touch_sticks_.clear();
+            stylus_finger_ = -1;
+            release_stylus_ = true;
+        }
+        if (config_.touch_sticks && renderer_) relayout_touch();
+    }
+    // A touch device playing on the DS touch screen (a Versus guest): the bottom screen fills
+    // the window and fingers are the stylus.
+    bool touch_screen_play() const { return config_.touch_sticks && play_.gameplay && play_.touch_screen_play; }
+    ScreenLayout effective_layout() const { return touch_screen_play() ? ScreenLayout::SingleBottom : config_.layout; }
 
     // Touch layout for the current window size and play state (menus vs. play).
     void relayout_touch() {
@@ -207,7 +222,7 @@ public:
         touch_sticks_.configure(static_cast<float>(std::min(width, height)) *
                                     static_cast<float>(config_.touch_stick_size) / 100.0f, 0.15f);
         touch_sticks_.set_buttons(frontend_detail::touch_button_layout(
-            width, height, gameplay_active_, config_.touch_face_buttons_in_play));
+            width, height, play_, config_.touch_face_buttons_in_play));
     }
 
     // ---- Port settings (gear button): rows of the overlay and their actions.
@@ -378,6 +393,10 @@ public:
         state.move_active = false;
         state.aim_active = false;
         state.flush_save_requested = false;
+        if (release_stylus_) {
+            state.pen_down = false;
+            release_stylus_ = false;
+        }
         if (config_.touch_sticks) relayout_touch();
         state.editor_events.clear();
         state.menu_actions.clear();
@@ -637,6 +656,23 @@ public:
                     continue;
                 }
                 relayout_touch();
+                if (touch_screen_play()) {
+                    // Buttons (settings, START) still work; any other finger is the stylus.
+                    const std::int64_t finger = event.tfinger.fingerId;
+                    if (event.type == SDL_FINGERDOWN && stylus_finger_ < 0 && !touch_sticks_.on_button(x, y))
+                        stylus_finger_ = finger;
+                    if (finger == stylus_finger_) {
+                        if (event.type == SDL_FINGERUP) {
+                            state.pen_down = false;
+                            stylus_finger_ = -1;
+                        } else {
+                            state.pen_down = frontend_detail::map_touch(effective_layout(), width, height,
+                                                                        static_cast<int>(x), static_cast<int>(y),
+                                                                        state.pen_x, state.pen_y, config_.integer_scaling);
+                        }
+                        continue;
+                    }
+                }
                 if (event.type == SDL_FINGERDOWN) touch_sticks_.finger_down(event.tfinger.fingerId, x, y, static_cast<float>(width));
                 else if (event.type == SDL_FINGERMOTION) touch_sticks_.finger_motion(event.tfinger.fingerId, x, y);
                 else touch_sticks_.finger_up(event.tfinger.fingerId);
@@ -651,7 +687,7 @@ public:
                 int width = 0, height = 0; SDL_GetRendererOutputSize(renderer_, &width, &height);
                 const int x = static_cast<int>(event.tfinger.x * width), y = static_cast<int>(event.tfinger.y * height);
                 if (event.type == SDL_FINGERUP) state.pen_down = false;
-                else state.pen_down = frontend_detail::map_touch(config_.layout, width, height, x, y, state.pen_x, state.pen_y, config_.integer_scaling);
+                else state.pen_down = frontend_detail::map_touch(effective_layout(), width, height, x, y, state.pen_x, state.pen_y, config_.integer_scaling);
             }
             if (config_.mouse_touch_enabled &&
                 (event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEMOTION || event.type == SDL_MOUSEBUTTONUP)) {
@@ -666,7 +702,7 @@ public:
                 const int y = event.type == SDL_MOUSEMOTION ? event.motion.y : event.button.y;
                 const bool down = (event.type == SDL_MOUSEBUTTONDOWN) || (event.type == SDL_MOUSEMOTION && (event.motion.state & SDL_BUTTON_LMASK));
                 if (event.type == SDL_MOUSEBUTTONUP) state.pen_down = false;
-                else if (down) state.pen_down = frontend_detail::map_touch(config_.layout, width, height, x * width / ww, y * height / wh, state.pen_x, state.pen_y, config_.integer_scaling);
+                else if (down) state.pen_down = frontend_detail::map_touch(effective_layout(), width, height, x * width / ww, y * height / wh, state.pen_x, state.pen_y, config_.integer_scaling);
             }
         }
         if (debug_injection_stage_ == 2 && (state.debug_actions & kDebugAnnotate))
@@ -682,10 +718,13 @@ public:
             }
             if (!back) back_swallowed_ = false;
             if (back && !back_swallowed_) state.buttons |= kBtnB;
-            if (config_.volume_keys_bomb &&
-                ((SDL_SCANCODE_VOLUMEUP < key_count && keys[SDL_SCANCODE_VOLUMEUP]) ||
-                 (SDL_SCANCODE_VOLUMEDOWN < key_count && keys[SDL_SCANCODE_VOLUMEDOWN])))
-                state.buttons |= kBtnL;
+            if (config_.volume_keys_bomb) {
+                // Both keys bomb; in modes that pick targets with R, volume up is R instead.
+                const bool up = SDL_SCANCODE_VOLUMEUP < key_count && keys[SDL_SCANCODE_VOLUMEUP];
+                const bool down = SDL_SCANCODE_VOLUMEDOWN < key_count && keys[SDL_SCANCODE_VOLUMEDOWN];
+                if (down || (up && !play_.target_button)) state.buttons |= kBtnL;
+                if (up && play_.target_button) state.buttons |= kBtnR;
+            }
             const int ff_key = config_data_.key_fast_forward;
             if (ff_key > 0 && ff_key < key_count && keys[ff_key]) state.fast_forward = true;
             for (std::size_t i = 0; i < config_data_.keycodes.size(); ++i) {
@@ -969,7 +1008,7 @@ public:
             SDL_UpdateTexture(textures_[i], nullptr, sources[i], kScreenW * scales[i] * static_cast<int>(sizeof(std::uint32_t)));
         }
         int width = 0, height = 0; SDL_GetRendererOutputSize(renderer_, &width, &height);
-        const auto rects = frontend_detail::layout_rects(config_.layout, width, height, config_.integer_scaling);
+        const auto rects = frontend_detail::layout_rects(effective_layout(), width, height, config_.integer_scaling);
         SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255); SDL_RenderClear(renderer_);
         SDL_Rect top_rect{rects.top.x, rects.top.y, rects.top.w, rects.top.h};
         SDL_Rect bottom_rect{rects.bottom.x, rects.bottom.y, rects.bottom.w, rects.bottom.h};
@@ -1136,10 +1175,12 @@ public:
         while (std::chrono::steady_clock::now() < next_frame_) std::this_thread::yield();
     }
     // Renders one frame of the phone layout (top screen only, on-screen buttons, both
-    // sticks held) into a PNG with the software renderer, to check the touch overlay
-    // without a device. `top` is a 256x192 ARGB frame.
+    // sticks held; the bottom screen alone when playing on the touch screen) into a PNG
+    // with the software renderer, to check the touch overlay without a device. `top` and
+    // `bottom` (may be null) are 256x192 ARGB frames.
     static bool capture_touch_controls(const std::filesystem::path& path, const std::uint32_t* top,
-                                       int width, int height, bool gameplay, bool settings) {
+                                       const std::uint32_t* bottom_frame, int width, int height,
+                                       const PlayContext& play, bool settings) {
         SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_ARGB8888);
         SdlFrontend view;
         view.renderer_ = surface ? SDL_CreateSoftwareRenderer(surface) : nullptr;
@@ -1152,17 +1193,20 @@ public:
         bool success = view.create_screen_texture(0, 1) && view.create_screen_texture(1, 1);
         const float w = static_cast<float>(width), h = static_cast<float>(height);
         view.touch_sticks_.configure(std::min(w, h) * static_cast<float>(view.config_.touch_stick_size) / 100.0f, 0.15f);
-        view.gameplay_active_ = gameplay;
+        view.play_ = play;
         view.config_.touch_face_buttons_in_play = false;
-        view.touch_sticks_.set_buttons(frontend_detail::touch_button_layout(width, height, gameplay));
-        view.touch_sticks_.finger_down(1, w * 0.14f, h * 0.70f, w);   // left thumb: move up-right
-        view.touch_sticks_.finger_motion(1, w * 0.14f + h * 0.10f, h * 0.70f - h * 0.06f);
-        view.touch_sticks_.finger_down(2, w * 0.86f, h * 0.75f, w);   // right thumb: aim left
-        view.touch_sticks_.finger_motion(2, w * 0.86f - h * 0.12f, h * 0.75f);
-        const auto& buttons = view.touch_sticks_.buttons();
-        view.touch_sticks_.finger_down(3, buttons.back().x, buttons.back().y, w); // bomb / Y held
+        view.touch_sticks_.set_buttons(frontend_detail::touch_button_layout(width, height, play));
+        if (!view.touch_screen_play()) {
+            view.touch_sticks_.finger_down(1, w * 0.14f, h * 0.70f, w);   // left thumb: move up-right
+            view.touch_sticks_.finger_motion(1, w * 0.14f + h * 0.10f, h * 0.70f - h * 0.06f);
+            view.touch_sticks_.finger_down(2, w * 0.86f, h * 0.75f, w);   // right thumb: aim left
+            view.touch_sticks_.finger_motion(2, w * 0.86f - h * 0.12f, h * 0.75f);
+            const auto& buttons = view.touch_sticks_.buttons();
+            view.touch_sticks_.finger_down(3, buttons.back().x, buttons.back().y, w); // bomb / Y / R held
+        }
         view.settings_open_ = settings;
         std::vector<std::uint32_t> bottom(kScreenW * kScreenH, 0xff000000u);
+        if (bottom_frame) std::copy(bottom_frame, bottom_frame + bottom.size(), bottom.begin());
         if (success) {
             view.present(top, bottom.data());
             success = ui_detail::save_renderer_png(view.renderer_, path, width, height);
@@ -1845,7 +1889,10 @@ private:
     bool select_l_held_ = false, select_r3_held_ = false, select_start_held_ = false;
     int cursor_x_ = 128, cursor_y_ = 96;
     frontend_detail::TouchSticks touch_sticks_;
-    bool gameplay_active_ = false, settings_open_ = false, back_swallowed_ = false;
+    PlayContext play_;
+    std::int64_t stylus_finger_ = -1;   // the finger acting as the stylus while playing on the touch screen
+    bool release_stylus_ = false;       // lift the stylus at the next poll (the touch mode changed)
+    bool settings_open_ = false, back_swallowed_ = false;
     double source_position_ = 0.0;
     std::vector<std::int16_t> resampled_audio_;
     std::chrono::steady_clock::time_point next_frame_{};
@@ -1881,7 +1928,15 @@ private:
 namespace ui_detail {
 bool capture_touch_controls_screenshot(const std::filesystem::path& path, const std::uint32_t* top,
                                        int width, int height, bool gameplay, bool settings) {
-    return SdlFrontend::capture_touch_controls(path, top, width, height, gameplay, settings);
+    PlayContext play;
+    play.gameplay = gameplay;
+    return SdlFrontend::capture_touch_controls(path, top, nullptr, width, height, play, settings);
+}
+
+bool capture_touch_controls_screenshot(const std::filesystem::path& path, const std::uint32_t* top,
+                                       const std::uint32_t* bottom, int width, int height,
+                                       const PlayContext& play) {
+    return SdlFrontend::capture_touch_controls(path, top, bottom, width, height, play, false);
 }
 
 bool capture_debug_screenshots(const std::filesystem::path& directory) {

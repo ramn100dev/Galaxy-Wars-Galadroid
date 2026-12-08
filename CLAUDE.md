@@ -59,6 +59,7 @@ cd port && .venv/bin/python -m unittest discover -s tests -p 'test_*.py'   # her
 | `0x0231cf80` | objeto nave (en el primer nivel): +4/+8 posición, +0xC/+0x10 velocidad, +0x24 rumbo |
 | `0x0208955c` | validación de la fuente NFTR (`fontu16.NFTR`); no la sustituyas |
 | `0x021a9bbc` | `[0x021a9b54+0x68]`: "juego de Wii conectado". Abre la galaxia **LAMBDA** (si no: "To unlock connect to Wii Game"). Lo escribe `0x020d8734` y lo leen `0x020cb870`/`0x020cc130`; el enganche de entrada lo pone a 1 en cada ciclo |
+| `0x021a9a3c` | `[0x021a8c8c+0xdb0]`: modo de la partida en curso: 0 Retro Evolved, 1 Galaxias, 4 Simultaneous, 5 Co-op, 6 Versus (9 en los menús). Con él, `galaxies::play_context` decide los controles táctiles |
 | `0x021a54c0` | estado de pantalla: `0x10` jugando, `0x11` menú de pausa, `0x12` Game Over, `0x03` selección de dron y resultados (lo usa `galaxies::in_gameplay`). La rutina de entrada también se ejecuta en los menús. |
 
 ## Controles (frontend SDL, `frontend.conf` en `~/.config/dq9-remastered/`)
@@ -70,7 +71,7 @@ cd port && .venv/bin/python -m unittest discover -s tests -p 'test_*.py'   # her
 - Botones táctiles (con `touch_sticks=1`; los coloca `touch_button_layout`):
   - Siempre: engranaje (ajustes) y START arriba a la izquierda.
   - En los menús: rombo A/B/X/Y amplio en la franja derecha.
-  - Jugando: solo la bomba (= L), con icono, salvo con `touch_face_buttons_in_play=1`.
+  - Jugando: solo la bomba (= L), con icono, salvo con `touch_face_buttons_in_play=1`; en Simultaneous, también R. El frontend recibe el contexto con `Frontend::set_play_context(PlayContext)`.
   - El botón Atrás de Android es B, o cierra los ajustes.
 - Menú de ajustes (engranaje; pausa el juego): A/B/X/Y al jugar, bomba con los botones de volumen (`volume_keys_bomb`, por JNI con `GalaxiesActivity.setVolumeKeysBomb`), velocidad proporcional y recorrido de los joysticks. Se guarda al momento en `frontend.conf`.
 
@@ -80,10 +81,12 @@ cd port && .venv/bin/python -m unittest discover -s tests -p 'test_*.py'   # her
 - El comportamiento copia los fuentes del ARM7 de NitroSDK 4.2 (`vendor/nitrosdk-ref/libraries/wm/src/ARM7`, sin versionar): mismos cambios de `WMStatus`, mismos registros de *callback* y mismo orden. Las respuestas pasan de una en una por `fifo7to9`; el indicador `0x027FFF96` bit 0 (`wm_callback_control`) dice si el ARM9 la ha procesado.
 - Offsets de las estructuras: `game/wm_layout.h`, generado con el volcado de diseño de clang para ARM (`-Xclang -fdump-record-layouts`). Comprobado contra el `WmInitCore`/`WmReceiveFifo` del juego (`WMi_SendCommand` en `0x02085d9c`).
 - MP: el anfitrión sondea una vez por fotograma (línea 260); el cliente responde al recibir. Los puertos secuenciales (8-15) llevan números por destino, confirmación acumulativa y reenvío. Los demás no se reintentan, como en la DS.
+- **Sincronía (importante):** el juego da por hecho que el sondeo y la respuesta llegan en el mismo fotograma, como en la DS. Si un dato llega un fotograma tarde, las dos copias simulan partidas distintas (el «fantasma» que veía el usuario). Por eso, en la línea 260, el anfitrión espera las respuestas y el invitado el sondeo, hasta 250 ms, reenviando cada 20 ms; el invitado repite su última respuesta si el sondeo le llega repetido. Si el otro calla dos veces seguidas, se deja de esperar hasta volver a oírlo. Para probar: `WM_EXTRA="delay=4,jitter=8,loss=5"` (ms de retardo por paquete). Sin la espera, con ese retardo las copias se separan en pocos segundos.
 - Trampa encontrada: el cliente necesita `status->pwrMgtMode = 1` o `WMi_StartMP` devuelve ILLEGAL_STATE y el juego se desconecta nada más unirse.
-- Probar dos copias en este equipo: `port/tools/galaxies/run_pair.sh NOMBRE FOTOGRAMAS DUMPS guion_host guion_invitado` (puertos 29610/29611 por localhost; `WM_EXTRA="loss=5"` simula pérdidas). Los guiones se crean con `port/tools/galaxies/make_script.py`. Menú: *Multi Player › Host Game › Co-op* (el anfitrión) y *Multi Player › Find Game › Join* (el invitado). Probado: el cooperativo se mantiene idéntico en las dos copias (puntuación y vidas) con un 5 % de pérdidas, y si el invitado desaparece el anfitrión muestra «Communication error».
-- Opciones: `--wm port=N`, `--wm peer=IP[:PUERTO]`, `--wm broadcast=0`, `--wm log=1`, `--wm off` (o `DSR_WM="k=v,..."`).
-- Android: permisos INTERNET y CHANGE_WIFI_MULTICAST_STATE; `GalaxiesActivity` mantiene un `MulticastLock` mientras la app está en primer plano. Los dos móviles tienen que estar en la misma wifi (sin "aislamiento de clientes") o uno con zona wifi para el otro.
+- Probar dos copias en este equipo: `port/tools/galaxies/run_pair.sh NOMBRE FOTOGRAMAS DUMPS guion_host guion_invitado` (puertos 29610/29611 por localhost; `WM_EXTRA="loss=5"` simula pérdidas, `BASE=N` cambia los puertos para lanzar varias parejas a la vez y `EXTRA=--dump-ram` pasa opciones a dq9). En Co-op las vidas son compartidas. Los guiones se crean con `port/tools/galaxies/make_script.py`. Menú: *Multi Player › Host Game › Co-op* (el anfitrión) y *Multi Player › Find Game › Join* (el invitado). Probado: el cooperativo se mantiene idéntico en las dos copias (puntuación y vidas) con un 5 % de pérdidas, y si el invitado desaparece el anfitrión muestra «Communication error».
+- Opciones: `--wm port=N`, `--wm peer=IP[:PUERTO]`, `--wm broadcast=0`, `--wm log=1`, `--wm off`; para pruebas: `loss=N`, `delay=MS` y `jitter=MS` (o `DSR_WM="k=v,..."`).
+- Modos: en **Simultaneous**, R cambia el enemigo objetivo y L sigue siendo la bomba. Por eso, en ese modo, la interfaz táctil añade un botón R y «subir volumen» pasa a ser R. En **Versus**, el invitado no tiene nave: arrastra enemigos a la arena con el lápiz desde la pantalla de abajo (arriba solo sale una animación de ayuda). Por eso, en un dispositivo táctil y como invitado, se muestra la pantalla inferior a pantalla completa y el dedo hace de lápiz (`PlayContext::touch_screen_play`).
+- Android: permisos INTERNET, CHANGE_WIFI_MULTICAST_STATE y WAKE_LOCK. `GalaxiesActivity` mantiene, mientras la app está en primer plano, un `MulticastLock` y un `WifiLock` de baja latencia, que evita el ahorro de energía de la wifi. Los dos móviles tienen que estar en la misma wifi (sin "aislamiento de clientes") o uno con zona wifi para el otro.
 
 ## Android (APK arm64-v8a)
 ```sh

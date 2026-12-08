@@ -1609,7 +1609,7 @@ int main(int argc, char** argv) {
         }
         galaxies::set_analog_input(in);
         session.step(in);
-        if (frontend) frontend->set_gameplay_active(galaxies::in_gameplay());
+        if (frontend) frontend->set_play_context(galaxies::play_context(wireless && wireless->joined()));
         if (frontend_input.flush_save_requested) {
             frontend_input.flush_save_requested = false;
             session.flush_save();

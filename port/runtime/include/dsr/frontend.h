@@ -86,6 +86,15 @@ struct InputState {
 
 enum class ScreenLayout { Vertical, Horizontal, TopFocus, BottomFocus, SingleTop, SingleBottom };
 
+// What the game is doing right now, as far as the on-screen (touch) controls care.
+struct PlayContext {
+    bool gameplay = false;          // in play rather than a menu: sticks and bomb instead of the menu buttons
+    bool target_button = false;     // the mode cycles a target list with R: show an R button too
+    bool touch_screen_play = false; // the local player plays on the DS touch screen (no ship of their own):
+                                    // show the bottom screen and let fingers work as the stylus
+    bool operator==(const PlayContext&) const = default;
+};
+
 struct FrontendConfig {
     std::string title = "DQ9-Remastered";
     int window_scale = 3;
@@ -234,8 +243,8 @@ public:
     virtual void diagnostics(FrontendDiagnostics&) const {}
     // Drawing is performed only by the frontend present stage.
     virtual void present(const std::uint32_t* top, const std::uint32_t* bottom) = 0;
-    // Title hook: true while the game is in play (not in a menu); touch layouts may differ.
-    virtual void set_gameplay_active(bool /*active*/) {}
+    // Title hook: what the game is doing (play or menu, special controls); touch layouts follow it.
+    virtual void set_play_context(const PlayContext& /*context*/) {}
     // Like present(), but each screen is (256*scale) x (192*scale) pixels; scale 1 is native.
     // The window layout is unchanged: the host scales each texture into the same rectangle.
     virtual void present_hires(const std::uint32_t* top, int top_scale,

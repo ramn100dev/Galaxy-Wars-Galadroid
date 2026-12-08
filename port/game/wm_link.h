@@ -33,6 +33,8 @@ struct Options {
     bool broadcast = true;               // announce/scan on the local network
     bool log = false;                    // trace requests and callbacks to stderr
     unsigned loss_percent = 0;           // testing: drop this share of outgoing datagrams
+    double delay_ms = 0;                 // testing: deliver outgoing datagrams this late
+    double jitter_ms = 0;                // testing: plus a random extra delay of up to this much
 };
 
 class Link {
@@ -40,6 +42,8 @@ public:
     virtual ~Link() = default;
     // Short human-readable state ("parent, 1 child", "scanning"...), for overlays.
     virtual std::string status_line() const = 0;
+    // True while this console is connected to another one's game (a DS "child").
+    virtual bool joined() const = 0;
 };
 
 // Installs the service on `machine` (PXI hook + scanline hook). Returns null when
@@ -48,7 +52,7 @@ public:
 std::unique_ptr<Link> install(dsr::Machine& machine, const Options& options);
 
 // Parses --wm-* style settings: "port=N", "peer=HOST[:PORT]", "broadcast=0/1",
-// "log=1", "loss=N" (testing), "off". Unknown keys are ignored.
+// "log=1", "loss=N", "delay=MS", "jitter=MS" (testing), "off". Unknown keys are ignored.
 void apply_setting(Options& options, const std::string& key, const std::string& value);
 
 } // namespace wmlink
