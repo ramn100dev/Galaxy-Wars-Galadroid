@@ -1,4 +1,4 @@
-# Galaxies — Geometry Wars: Galaxies (DS) as a native twin-stick port
+# Galaxy Wars: Galadroid — Geometry Wars: Galaxies (DS) as a native twin-stick port
 
 ![Geometry Wars: Galaxies running in the port](docs/screenshots/screenshot-1.png)
 
@@ -35,8 +35,8 @@ You need a C++20 compiler, CMake 3.20+, Ninja, SDL2 development files, Python 3.
 
 ```sh
 sudo apt install build-essential cmake ninja-build git python3 python3-venv libsdl2-dev pkg-config
-git clone https://github.com/ramn100dev/Galaxies.git
-cd Galaxies/port
+git clone https://github.com/ramn100dev/Galaxy-Wars-Galadroid.git
+cd Galaxy-Wars-Galadroid/port
 python3 -m venv .venv && . .venv/bin/activate
 python -m pip install PyYAML capstone unicorn cmake ninja
 
@@ -56,7 +56,7 @@ build/game/game/dq9 --rom "/path/to/your-copy.nds" --abi-config build/gen/abi.in
 ### Android
 
 ```sh
-cd Galaxies/port
+cd Galaxy-Wars-Galadroid/port
 tools/android/build_apk.sh   # -> ../work/apk/GWGalaxies.apk
 ```
 
@@ -64,7 +64,7 @@ This needs an Android SDK/NDK setup and produces an APK that contains your copy 
 
 ## How it works
 
-The port is a fork of [DQ9-Remastered](https://github.com/dq9-remastered/DQ9-Remastered), a static-recompilation project for another DS game: its recompiler, DS hardware runtime, SDL2 frontend and Godot host live in [`port/`](port). Galaxies-specific work sits on top:
+The port is a fork of [DQ9-Remastered](https://github.com/dq9-remastered/DQ9-Remastered), a static-recompilation project for another DS game: its recompiler, DS hardware runtime, SDL2 frontend and Godot host live in [`port/`](port). Galadroid-specific work sits on top:
 
 - `port/game/galaxies_controls.{h,cpp}` — the twin-stick hook: it wraps the game's per-frame input routine and feeds it 360° move/shoot vectors.
 - `port/game/wm_link.{h,cpp}` — replaces the DS wireless (WM) service and carries beacons and multiplayer data over UDP on the local network, with per-frame synchronisation.
