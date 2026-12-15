@@ -463,12 +463,20 @@ public:
                     state.flush_save_requested = true;
                     window_unfocused_ = true;
                     touch_sticks_.clear(); // a finger lifted while away never reports FINGERUP
+                    back_key_.release();
                 }
                 else if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) window_unfocused_ = false;
             }
             if (event.type == SDL_APP_WILLENTERBACKGROUND || event.type == SDL_APP_TERMINATING) {
                 state.flush_save_requested = true;
                 touch_sticks_.clear();
+            }
+            if ((event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) &&
+                event.key.keysym.scancode == SDL_SCANCODE_AC_BACK) {
+                // Android's back key (trapped by the host): taken from the events, see BackKey.
+                if (event.type == SDL_KEYUP) back_key_.release();
+                else if (!event.key.repeat && !annotation_route && !menu_route) back_key_.press();
+                continue;
             }
             if (event.type == SDL_CONTROLLERDEVICEADDED) open_controller(event.cdevice.which);
             if (event.type == SDL_CONTROLLERDEVICEREMOVED) remove_controller(event.cdevice.which);
@@ -710,14 +718,11 @@ public:
         int key_count = 0;
         const Uint8* keys = SDL_GetKeyboardState(&key_count);
         if (!annotation_route && !menu_route) {
-            // Android's back key (trapped by the host) is the DS B button, or closes the settings.
-            const bool back = SDL_SCANCODE_AC_BACK < key_count && keys[SDL_SCANCODE_AC_BACK];
-            if (back && settings_open_) {
-                settings_open_ = false;
-                back_swallowed_ = true;
-            }
-            if (!back) back_swallowed_ = false;
-            if (back && !back_swallowed_) state.buttons |= kBtnB;
+            // Android's back key: closes the settings, pauses the game (START) in play, and is
+            // the DS B button in menus.
+            const auto back = back_key_.update(settings_open_, play_.gameplay);
+            state.buttons |= back.buttons;
+            if (back.close_settings) settings_open_ = false;
             if (config_.volume_keys_bomb) {
                 // Both keys bomb; in modes that pick targets with R, volume up is R instead.
                 const bool up = SDL_SCANCODE_VOLUMEUP < key_count && keys[SDL_SCANCODE_VOLUMEUP];
@@ -1892,7 +1897,8 @@ private:
     PlayContext play_;
     std::int64_t stylus_finger_ = -1;   // the finger acting as the stylus while playing on the touch screen
     bool release_stylus_ = false;       // lift the stylus at the next poll (the touch mode changed)
-    bool settings_open_ = false, back_swallowed_ = false;
+    bool settings_open_ = false;
+    frontend_detail::BackKey back_key_;
     double source_position_ = 0.0;
     std::vector<std::int16_t> resampled_audio_;
     std::chrono::steady_clock::time_point next_frame_{};

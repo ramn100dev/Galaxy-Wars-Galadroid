@@ -4,9 +4,11 @@ import android.content.Context;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLControllerManager;
 
 /**
  * SDLActivity leaves the volume keys to Android. When the port's "bomb on the volume
@@ -64,9 +66,28 @@ public class GalaxiesActivity extends SDLActivity {
         volumeKeysBomb = enabled;
     }
 
+    /**
+     * Android's back key goes straight to the game (the frontend turns it into START in
+     * play, B in menus, or closes the settings), whichever view has the focus. SDL would
+     * only see it through its surface view, and would leave it to onBackPressed (which the
+     * trapped back button turns into nothing) whenever that view is not focused. The native
+     * side reads it from the key events, so a press and release that arrive together (the
+     * back gesture sends both at once) still count. Mouse and gamepad back buttons stay
+     * with SDL.
+     */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         final int keyCode = event.getKeyCode();
+        if (keyCode == KeyEvent.KEYCODE_BACK && !SDLActivity.mBrokenLibraries
+                && (event.getSource() & InputDevice.SOURCE_MOUSE) != InputDevice.SOURCE_MOUSE
+                && !SDLControllerManager.isDeviceSDLJoystick(event.getDeviceId())) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                SDLActivity.onNativeKeyDown(keyCode);
+            } else if (event.getAction() == KeyEvent.ACTION_UP) {
+                SDLActivity.onNativeKeyUp(keyCode);
+            }
+            return true;
+        }
         if (volumeKeysBomb && !SDLActivity.mBrokenLibraries
                 && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
@@ -77,5 +98,20 @@ public class GalaxiesActivity extends SDLActivity {
             return true;
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    /**
+     * A back that reaches the activity without a key event of its own (some system back
+     * paths call this directly) is a tap of the back key too, instead of SDL's nothing.
+     */
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (SDLActivity.mBrokenLibraries) {
+            superOnBackPressed();
+            return;
+        }
+        SDLActivity.onNativeKeyDown(KeyEvent.KEYCODE_BACK);
+        SDLActivity.onNativeKeyUp(KeyEvent.KEYCODE_BACK);
     }
 }

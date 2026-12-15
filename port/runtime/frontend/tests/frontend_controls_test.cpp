@@ -378,6 +378,50 @@ int main() {
         SDL_JoystickDetachVirtual(device);
     }
 #endif
+    {
+        // Android's back key. The back gesture delivers its press and release together, so
+        // both events land in one poll and the key state never shows it down: the frontend
+        // must still press START (pause) in play, for several polls, and B in menus.
+        overlay = dsr::DebugOverlayState{};
+        overlay.debug_tool_enabled = true;
+        frontend->set_debug_overlay(overlay);
+        dsr::InputState back_input;
+        const auto back_tap = [&](bool gameplay) {
+            dsr::PlayContext context;
+            context.gameplay = gameplay;
+            frontend->set_play_context(context);
+            push_key(SDL_SCANCODE_AC_BACK, SDL_KEYDOWN);
+            push_key(SDL_SCANCODE_AC_BACK, SDL_KEYUP);
+            int polls = 0;
+            std::uint16_t seen = 0;
+            for (int i = 0; i < 30; ++i) {
+                frontend->poll(back_input);
+                const std::uint16_t back_buttons = back_input.buttons & (dsr::kBtnStart | dsr::kBtnB);
+                if (back_buttons) ++polls;
+                seen |= back_buttons;
+            }
+            assert(polls >= 4); // the game reads the keys at 30 Hz
+            return seen;
+        };
+        assert(back_tap(true) == dsr::kBtnStart);
+        assert(back_tap(false) == dsr::kBtnB);
+        // Held down (button navigation): START from the first poll until the release, even
+        // once the pause menu is up.
+        dsr::PlayContext playing;
+        playing.gameplay = true;
+        frontend->set_play_context(playing);
+        push_key(SDL_SCANCODE_AC_BACK, SDL_KEYDOWN);
+        frontend->poll(back_input);
+        assert(back_input.buttons & dsr::kBtnStart);
+        frontend->set_play_context(dsr::PlayContext{});
+        for (int i = 0; i < 20; ++i) {
+            frontend->poll(back_input);
+            assert((back_input.buttons & (dsr::kBtnStart | dsr::kBtnB)) == dsr::kBtnStart);
+        }
+        push_key(SDL_SCANCODE_AC_BACK, SDL_KEYUP);
+        frontend->poll(back_input);
+        assert((back_input.buttons & (dsr::kBtnStart | dsr::kBtnB)) == 0);
+    }
     frontend.reset();
     std::filesystem::remove_all(directory);
 }

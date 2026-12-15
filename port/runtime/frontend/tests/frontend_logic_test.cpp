@@ -434,6 +434,66 @@ int main() {
         assert(std::sqrt(corner.x * corner.x + corner.y * corner.y) <= 1.0001f);
         assert(analog_stick(32767, 0, 0).active);                   // dead zone 0
 
+        {
+            // Android back: START (pause) in play, B in menus, nothing while it closes the settings.
+            using Back = BackKey;
+            const auto run = [](BackKey& back, int polls, bool settings, bool gameplay) {
+                std::vector<std::uint16_t> out;
+                for (int i = 0; i < polls; ++i) out.push_back(back.update(settings, gameplay).buttons);
+                return out;
+            };
+            const auto all = [](const std::vector<std::uint16_t>& v, std::uint16_t button) {
+                for (const auto b : v) if (b != button) return false;
+                return true;
+            };
+            BackKey back;
+            assert(back.update(false, true).buttons == 0);
+            // The back gesture: press and release reach one poll together. It is still START,
+            // held long enough for the game's 30 Hz input read.
+            back.press();
+            back.release();
+            assert(all(run(back, Back::kMinPolls, false, true), kBtnStart));
+            assert(back.update(false, true).buttons == 0);
+            // A held key: START while held, even after the pause menu opens (never a B).
+            assert(all(run(back, Back::kGapPolls, false, true), 0));
+            back.press();
+            assert(back.update(false, true).buttons == kBtnStart);
+            assert(all(run(back, 20, false, false), kBtnStart));
+            back.release();
+            assert(back.update(false, false).buttons == 0);
+            // A second back in the pause menu is B (which does not close the game's pause).
+            assert(all(run(back, Back::kGapPolls, false, false), 0));
+            back.press();
+            back.release();
+            assert(all(run(back, Back::kMinPolls, false, false), kBtnB));
+            assert(back.update(false, false).buttons == 0);
+            // Two quick taps in one poll: two separate presses with a release in between.
+            assert(all(run(back, Back::kGapPolls, false, false), 0));
+            back.press();
+            back.release();
+            back.press();
+            back.release();
+            assert(all(run(back, Back::kMinPolls, false, false), kBtnB));
+            assert(all(run(back, Back::kGapPolls, false, false), 0));
+            assert(all(run(back, Back::kMinPolls, false, false), kBtnB));
+            assert(all(run(back, 10, false, false), 0));
+            // With the settings open it closes them and presses nothing, even if held.
+            back.press();
+            const auto closing = back.update(true, true);
+            assert(closing.close_settings && closing.buttons == 0);
+            const auto held = back.update(false, true);
+            assert(!held.close_settings && held.buttons == 0);
+            assert(all(run(back, 20, false, true), 0));
+            back.release();
+            assert(all(run(back, Back::kGapPolls + 1, false, true), 0));
+            // The next press, settings closed, pauses the game.
+            back.press();
+            assert(back.update(false, true).buttons == kBtnStart);
+            // Released early, the press still lasts the minimum.
+            back.release();
+            assert(all(run(back, Back::kMinPolls - 1, false, true), kBtnStart));
+            assert(back.update(false, true).buttons == 0);
+        }
         assert(dpad_from_vector({}) == 0);
         assert(dpad_from_vector({true, 1.0f, 0.0f}) == kBtnRight);
         assert(dpad_from_vector({true, -0.7f, -0.7f}) == (kBtnLeft | kBtnUp));

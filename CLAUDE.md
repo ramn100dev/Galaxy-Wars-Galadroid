@@ -72,7 +72,8 @@ cd port && .venv/bin/python -m unittest discover -s tests -p 'test_*.py'   # her
   - Siempre: engranaje (ajustes) y START arriba a la izquierda.
   - En los menús: rombo A/B/X/Y amplio en la franja derecha.
   - Jugando: solo la bomba (= L), con icono, salvo con `touch_face_buttons_in_play=1`; en Simultaneous, también R. El frontend recibe el contexto con `Frontend::set_play_context(PlayContext)`.
-  - El botón Atrás de Android es B, o cierra los ajustes.
+  - El botón Atrás de Android: jugando es START (abre la pausa del juego); en los menús, B (en la pausa no la cierra); con los ajustes abiertos, los cierra. Se decide al empezar la pulsación (`frontend_detail::BackKey`), para que la pausa recién abierta no reciba una B.
+  - **Atrás se lee de los eventos `SDL_KEYDOWN/KEYUP`, nunca de `SDL_GetKeyboardState`:** el gesto de Atrás manda la pulsación y la suelta a la vez (y Android puede retener las teclas mientras un dedo se mueve y soltarlas juntas), así que el estado nunca la ve pulsada. Cada pulsación dura al menos 6 sondeos (el juego lee a 30 Hz) y dos seguidas se separan. `GalaxiesActivity.dispatchKeyEvent` pasa `KEYCODE_BACK` a SDL directamente (salvo ratón y mandos) y `onBackPressed` cuenta como un toque.
 - Menú de ajustes (engranaje; pausa el juego): A/B/X/Y al jugar, bomba con los botones de volumen (`volume_keys_bomb`, por JNI con `GalaxiesActivity.setVolumeKeysBomb`), velocidad proporcional y recorrido de los joysticks. Se guarda al momento en `frontend.conf`.
 
 ## Multijugador (inalámbrico DS por la red local)

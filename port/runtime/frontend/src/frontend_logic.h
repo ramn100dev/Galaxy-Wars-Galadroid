@@ -137,6 +137,53 @@ inline std::vector<TouchSticks::Button> touch_button_layout(int width, int heigh
     play.gameplay = gameplay;
     return touch_button_layout(width, height, play, face_buttons_in_play);
 }
+// Android's back key, fed by SDL key events rather than the key state: the back gesture
+// sends its press and release together, and Android can hold key events back while a
+// finger moves on the screen and then deliver both at once, so a poll of the state would
+// never see the key down. Each press is decided when it starts: it closes the settings
+// (and presses nothing), pauses the game with START in play, and is B in menus. Its button
+// stays down for at least kMinPolls polls (the game reads the keys at 30 Hz) and for as long
+// as the key is held, so the pause menu it opens never sees a B. A press that arrives while
+// another is still showing waits for it and a short release, so the game sees a new press.
+class BackKey {
+public:
+    static constexpr int kMinPolls = 6, kGapPolls = 3;
+    struct Result {
+        std::uint16_t buttons = 0;
+        bool close_settings = false;
+    };
+    void press() {           // key down (not an auto-repeat)
+        if (queued_ < 2) ++queued_;
+        down_ = true;
+    }
+    void release() { down_ = false; }   // key up, or the window lost the keyboard
+    // Once per poll.
+    Result update(bool settings_open, bool gameplay) {
+        Result result;
+        if (active_) {
+            if (++polls_ >= kMinPolls && (!down_ || queued_ > 0)) {
+                active_ = false;
+                gap_ = kGapPolls;
+            }
+        } else if (gap_ > 0) {
+            --gap_;
+        }
+        if (!active_ && gap_ == 0 && queued_ > 0) {
+            --queued_;
+            active_ = true;
+            polls_ = 0;
+            button_ = settings_open ? 0 : gameplay ? kBtnStart : kBtnB;
+            result.close_settings = settings_open;
+        }
+        if (active_) result.buttons = button_;
+        return result;
+    }
+
+private:
+    int queued_ = 0, polls_ = 0, gap_ = 0;
+    bool down_ = false, active_ = false;
+    std::uint16_t button_ = 0;
+};
 // D-pad bits that a stick vector stands for in 8-way menus (threshold per axis).
 std::uint16_t dpad_from_vector(const StickVector& stick, float threshold = 0.5f);
 
